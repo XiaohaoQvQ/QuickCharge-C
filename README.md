@@ -67,18 +67,20 @@ int t = read_int_file(path);
 
 ## 3. 功能覆盖
 
-当前版本 `3.2.22-c`。与 shell 版 `3.2.23` 的差别不只在守护实现，功能上还有两处缺口（下表），下一个版本补齐。
-
-**已知缺口（3.2.22-c）**
+**迁移进度（分四阶段）**
 
 | 功能 | shell 版 | C 版 |
 |---|---|---|
-| UFCS / PPS 票值接管 | `lib/feat/ufcs.sh` | **没有实现** |
-| 掉功率取证（2 秒一采，附 `vote=/fcc=/lease=`） | `sd_pwr_drop_watch` | **没有实现** |
-| 配置注入 / 诊断 / 安装器 / 面板 | `lib/`、`action.sh` | 仍走 shell |
-| 状态、日志、开关 | `action.sh` | 已迁移（`qcmon status\|get\|set\|log`） |
+| 温度、伪装、亮屏、降流、高刷、描述 | `lib/` | 阶段 0 已迁移 |
+| 状态、日志、开关 | `action.sh` | 阶段 1 已迁移（`status\|get\|set\|log`） |
+| UFCS / PPS 票值接管 | `lib/feat/ufcs.sh` | 阶段 2 已迁移（`ufcs`） |
+| 掉功率取证（2 秒一采，附 `vote=/fcc=/lease=`） | `sd_pwr_drop_watch` | 阶段 2 已迁移 |
+| 适配检查 | `sd_check` | 阶段 2 已迁移（`check`） |
+| 配置注入（overlayfs / XML 改写） | `lib/cfg/` | 阶段 3 待迁移 |
+| 安装 / 卸载 / 面板 | `action.sh`、`webroot` | 阶段 4 待迁移 |
 
-也就是说，C 包目前的实际充电速度上限来自 C 守护自己的逻辑；需要 UFCS 的机器请继续用 shell 包。
+4 个 Magisk 入口（`customize.sh`、`post-fs-data.sh`、`service.sh`、`uninstall.sh`）
+只能留 shell，最终会缩成 `exec bin/qcmon …` 的 trampoline；其余逻辑全部进这一个二进制。
 
 **温度**
 - 温区扫描与分类（core / noncore / battery / shell / gpu / 兜底）
@@ -171,7 +173,7 @@ aarch64-linux-gnu-gcc -Os -static -no-pie -s \
 
 ## 6. 测试
 
-`tests/c-test.sh` 在假 sysroot 上搭一套温区与电池节点，跑完整链路，共 **117 项**。
+`tests/c-test.sh` 在假 sysroot 上搭一套温区与电池节点，跑完整链路，共 **134 项**。
 x86 与 arm64（qemu 用户态）各跑一遍。
 
 ```sh
@@ -212,6 +214,8 @@ sh tests/preflight.sh --full --self
 | `qcmon -v` | 打印版本，`service.sh` 用它判断二进制是否可用 |
 | `qcmon status` | 状态面板：模式/伪装/哨兵/亮屏接管/配置/守护，对应 `action.sh status` |
 | `qcmon get <键>` | 读 `state.conf` 原始值 |
+| `qcmon check` | 适配检查：温区/改写/限流/电芯/平台/协议/输入/结论 |
+| `qcmon ufcs` | 协议判定依据与票值状态（是否接管、多少 mA） |
 | `qcmon set <键> <值>` | 写 `state.conf` 并给守护发 SIGHUP 重载 |
 | `qcmon log [e\|w\|boot\|daemon\|N]` | 日志过滤与取段，对应 `action.sh logs` |
 | `qcmon help` | 列出全部子命令 |
@@ -250,7 +254,7 @@ sh tests/preflight.sh --full --self
    shell 版一行报错还能继续跑下一轮。静态二进制没有 ASan，现场只能看日志。
 4. **不可审计是相对的**。源码在 `src/qcmon.c`，构建脚本在 `build-qcmon.sh`，
    但没有做 bit-for-bit 的可复现构建（`BuildID` 和路径会带差异）。
-5. **两套要同时维护**。功能改动需要写两遍，容易分叉。现在靠 117 项 c-test 双跑兜底。
+5. **两套要同时维护**。功能改动需要写两遍，容易分叉。现在靠 134 项 c-test 双跑兜底。
 6. **必须配合模块使用**。它读 `state.conf`、依赖模块的目录布局，不能单独跑。
 
 第 3 条是最实际的风险，也是 `service.sh` 保留 shell 回退的原因。
@@ -272,9 +276,9 @@ sh tests/preflight.sh --full --self
 
 ```
 quickcharge/
-├── src/qcmon.c            C 守护源码（3318 行，单文件）
+├── src/qcmon.c            C 守护源码（4366 行，单文件）
 ├── build-qcmon.sh         交叉编译脚本（20 行）
-├── tests/c-test.sh        117 项冒烟测试（686 行）
+├── tests/c-test.sh        134 项冒烟测试（740 行）
 ├── bin/qcmon              arm64 静态二进制（713 KB）
 ├── lib/qc.sh              shell 版核心库（75 行，聚合入口；实现按域拆在 lib/core、lib/feat、lib/thermal 等）
 ├── service.sh             启动入口，检测 bin/qcmon 决定走哪条路径
