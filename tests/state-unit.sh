@@ -1,6 +1,5 @@
 #!/bin/sh
-# sd_module_state 三态：ok 运行中 / reboot 刚装完等重启 / dead 没跑起来
-# 用法：sh tests/state-unit.sh
+# sd_module_state 三态：ok 运行中 / reboot 刚装完等重启 / dead 没跑起来用法：sh tests/state-unit.sh
 set -u
 BASE=/tmp/qcs
 PASS=0; FAIL=0
@@ -11,7 +10,9 @@ chk() { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1（期望 $3，实际 $2�
 MOD=$(cd "$(dirname "$0")/.." && pwd)
 MU=/data/adb/modules_update/quickcharge
 
-up() { u=$(cut -d. -f1 /proc/uptime 2>/dev/null); case "$u" in ''|*[!0-9]*) u=100 ;; esac; printf '%s' "$u"; }
+# 时钟固定成一个足够大的值，不读 /proc/uptime。
+UP=${QC_TEST_UPTIME:-10000}
+up() { printf '%s' "$UP"; }
 
 setup() {
     stop_daemon
@@ -37,11 +38,18 @@ stop_daemon() {
 }
 
 hb() {  # $1=多少秒前的心跳
-    printf '%s %s\n' "$(( $(up) - $1 ))" "${D_PID:-$$}" >"$BASE/data/run/hb"
+    t=$(( UP - $1 ))
+    [ "$t" -lt 0 ] && t=0
+    printf '%s %s\n' "$t" "${D_PID:-$$}" >"$BASE/data/run/hb"
 }
 
 run_sh() {
-    SD_DATA=$BASE/data MODDIR=$MOD sh -c '. "$MODDIR/lib/qc.sh"; sd_state_load; '"$1" 2>/dev/null
+    SD_DATA=$BASE/data MODDIR=$MOD QC_TEST_UPTIME=$UP sh -c '
+        . "$MODDIR/lib/qc.sh"
+        qc_up() { printf "%s" "${QC_TEST_UPTIME:-10000}"; }
+        sd_now_up() { _sd_rv=$(qc_up); }
+        sd_state_load
+        '"$1" 2>/dev/null
 }
 state() { run_sh 'sd_module_state; printf "%s" "$_sd_ms"'; }
 why()   { run_sh 'sd_module_state; printf "%s" "$_sd_ms_why"'; }
@@ -74,10 +82,20 @@ run_sh 'sd_boot_mark'
 : >"$BASE/data/need_reboot"
 chk "need_reboot 存在" "$(state)" reboot
 
-# 6) 有 boot 标记但比本次开机早（上一轮重启留下的）→ reboot
+# 6) 有 boot 标记但来自上一次开机 → reboot 3.2.3 起按 boot_id 判，不再拿 uptime 差值猜：同一个 up 值既可能是「本次开机 20 秒前」。
+setup
+printf 'up=20 boot=00000000-dead-beef-0000-000000000000\n' >"$BASE/data/.boot_id"
+chk "标记来自上一次开机（boot_id 不同）" "$(state)" reboot
+
+# 6b) 旧格式（裸 uptime）：up 比当前 uptime 还大只可能是重启前留下的
+setup
+printf '%s\n' "$(( $(up) + 5000 ))" >"$BASE/data/.boot_id"
+chk "旧格式 up 倒退" "$(state)" reboot
+
+# 6c) 旧格式但刚写：算本次开机，不能因为「没有 boot=」就判重启
 setup
 printf '%s\n' "$(( $(up) - 20 ))" >"$BASE/data/.boot_id"
-chk "标记来自上一次开机" "$(state)" reboot
+chk "旧格式 + 刚写 = 本次" "$(state)" dead
 
 # 7) 更新包还在 modules_update → reboot
 setup
@@ -99,6 +117,22 @@ chk "boot_seen" "$(run_sh 'sd_boot_seen && echo 1 || echo 0')" 1
 # 9) 没守护也不该把 dot 的状态搞错：ok 一定带心跳说明
 setup; start_daemon; hb 1
 case "$(why)" in *"心跳"*|*"刚启动"*) ok "ok 态原因可读" ;; *) bad "ok 态原因：$(why)" ;; esac
+
+# 10) 状态锁：持有者还活着就不能抢，死了才清
+setup
+printf 'temp_mode=off\n' >"$BASE/data/state.conf"
+sh -c 'sleep 30' & HOLD=$!
+mkdir -p "$BASE/data/.state.lock"
+printf '%s\n' "$HOLD" >"$BASE/data/.state.lock/pid"
+run_sh 'sd_state_set temp_mode static'
+chk "活锁期间不写" "$(grep '^temp_mode=' "$BASE/data/state.conf")" "temp_mode=off"
+chk "活锁不被删掉" "$( [ -d "$BASE/data/.state.lock" ] && echo yes)" "yes"
+kill "$HOLD" 2>/dev/null
+wait "$HOLD" 2>/dev/null
+printf '999999\n' >"$BASE/data/.state.lock/pid"
+run_sh 'sd_state_set temp_mode static'
+chk "死锁清掉后照写" "$(grep '^temp_mode=' "$BASE/data/state.conf")" "temp_mode=static"
+chk "写完释放锁" "$( [ -d "$BASE/data/.state.lock" ] || echo gone)" "gone"
 
 stop_daemon
 rm -rf "$BASE" "$MU"

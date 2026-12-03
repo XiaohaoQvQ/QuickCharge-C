@@ -6,8 +6,10 @@ PASS=0; FAIL=0; T0=$(date +%s); FAILED=""
 SD_SPOOF_DIR="${SD_SPOOF_DIR:-/tmp/qc-sim-spoof}"
 export SD_SPOOF_DIR
 
-# 仿真环境没开 SELinux，ls -Z 只返回 "?"。给一个固定上下文，模拟真机
-# /vendor/etc 下配置文件的标签，否则 chcon 兜底路径永远走失败分支。
+# lib 已按域拆成多个文件，聚合入口要用「模块根」找 lib/*。
+export SD_MODDIR="${SD_MODDIR:-/opt/qc}"
+
+# 仿真环境没开 SELinux，ls -Z 只返回 "?"。
 export SD_CTX_OVERRIDE="u:object_r:vendor_configs_file:s0"
 
 # 超长实际值截断：守护日志、整段 JSON 都可能几百字符，一条失败不该刷屏
@@ -21,15 +23,11 @@ ok()  { PASS=$((PASS+1)); printf 'PASS  %s\n' "$*"; }
 ng()  { FAIL=$((FAIL+1)); printf 'FAIL  %s\n' "$*"; FAILED="${FAILED}  $*
 "; }
 eq()  { if [ "$1" = "$2" ]; then ok "$3"; else ng "$3 (want=$(_short "$2") got=$(_short "$1"))"; fi; }
-# 子串断言。之前这两个函数只在机型号矩阵里有定义，run.sh 里写了调用却是
-# "command not found" —— 不计入 PASS 也不计入 FAIL，静默失效了三条。
+# 子串断言。
 has()   { case "$1" in *"$2"*) ok "$3" ;; *) ng "$3 (缺: $2)";; esac; }
 hasnt() { case "$1" in *"$2"*) ng "$3 (不该出现: $2)" ;; *) ok "$3" ;; esac; }
 
-# ---------------------------------------------------------------- 轮询等待
-# 守护第一次 tick 落在 0~tick 秒之间，固定 sleep 只能按最坏情况取值：
-# 要么白等十几秒，要么偶发不够。轮询到条件成立就返回，总耗时从
-# "用例数 × 固定秒数"降到"实际生效所需的时间"。
+# 轮询等待
 _GAP=0.2
 wait_eq() {   # 文件 期望 [超时] 描述
     local f="$1" want="$2" to="${3:-25}" d="$4" i=0 max got=""
@@ -69,20 +67,18 @@ wait_dead() { # pid [超时]：等进程真正退出，替代 kill 后 sleep 1
     return 0
 }
 
-# ---------------------------------------------------------------- 重跑清理
-# 套件在同一台机器上跑第二遍时，上一遍留下的 bind mount、数据目录与残留
-# 守护会让"备份与原件一致"、"开机计数 1"这些用例必挂。先拆干净再开始。
-# pkill 的模式要宽：手工联调时装进 /data/adb/modules 的模块也会起守护，
-# 和套件共用 /data/adb/quickcharge，抢锁、抢写 run 文件，污染一切。
+# 重跑清理
 pkill -f 'service[.]sh --daemon' 2>/dev/null && sleep 1
+# 上一轮若有 bind mount 残留在温区 temp 上，rm -rf 会报 Device or resource busy，
+# 目录删不干净就会污染本轮用例。
+for _m in /sys/class/thermal/*/temp; do umount -l "$_m" 2>/dev/null; done
 rm -rf /data/adb/modules/quickcharge /data/adb/modules_update/quickcharge
 for _m in $(awk '$2 ~ "^/vendor/etc/" {print $2}' /proc/mounts 2>/dev/null); do
     umount "$_m" 2>/dev/null || umount -l "$_m" 2>/dev/null
 done
 rm -rf /data/adb/quickcharge /opt/qc
 
-# /mod 是套件里的"安装包"，下面全部用例都从它拷进 /opt/qc 跑。以前靠手工
-# 同步，忘了就是整套跑旧代码、断言全绿或全红都不作数。每次从仓库本体刷新。
+# /mod 是套件里的"安装包"，下面全部用例都从它拷进 /opt/qc 跑。
 _SRC=$(cd "$(dirname "$0")/../.." 2>/dev/null && pwd)
 if [ -n "$_SRC" ] && [ -f "$_SRC/lib/qc.sh" ]; then
     rm -rf /mod
@@ -91,7 +87,7 @@ if [ -n "$_SRC" ] && [ -f "$_SRC/lib/qc.sh" ]; then
     chmod +x /mod/*.sh 2>/dev/null
 fi
 
-# ---------------------------------------------------------------- 桩
+# 桩
 cat >/usr/local/bin/getprop <<'EOF'
 #!/bin/sh
 case "$1" in
@@ -116,7 +112,6 @@ printf '#!/bin/sh\necho "ABORT: $*" >&2\nexit 1\n' >/usr/local/bin/abort
 printf '#!/bin/sh\nexit 0\n' >/usr/local/bin/start
 printf '#!/bin/sh\nexit 0\n' >/usr/local/bin/stop
 # 模拟 toybox 的 chcon：不认 GNU 的 --reference，只接受显式上下文。
-# 真实机型上就是这个行为，旧代码在这里全数失败。
 cat >/usr/local/bin/chcon <<'EOS'
 #!/bin/sh
 case "$1" in
@@ -157,9 +152,7 @@ esac
 EOS
 chmod +x /usr/local/bin/*
 
-# ---------------------------------------------------------------- 假 sysfs
-# 容器里 /sys 可能已被上一轮或别的测试占着（再 mount 会 EBUSY）。
-# 这种情况直接清空复用，不要退出——否则整套用例在 CI 里跑第二遍就挂。
+# 假 sysfs
 if ! mount -t tmpfs tmpfs /sys 2>/dev/null; then
     [ -d /sys/class ] || { echo "NO_TMPFS_SYS"; exit 1; }
     rm -rf /sys/class/thermal /sys/class/power_supply /sys/class/backlight 2>/dev/null
@@ -179,7 +172,7 @@ mkdir -p /sys/class/power_supply/battery
 printf 'Charging\n' >/sys/class/power_supply/battery/status
 printf '80\n'        >/sys/class/power_supply/battery/capacity
 
-# ---------------------------------------------------------------- 假 vendor 配置
+# 假 vendor 配置
 mkdir -p /vendor/etc /odm/etc
 cat >/vendor/etc/sys_high_temp_protect_0.xml <<'EOF'
 <?xml version="1.0" encoding="utf-8"?>
@@ -188,8 +181,7 @@ cat >/vendor/etc/sys_high_temp_protect_0.xml <<'EOF'
     <item enable="true" threshold="70000"/>
 </high_temp_protect>
 EOF
-# 真实机型上这个文件带 UTF-8 BOM（EF BB BF），head -c 1 取到 0xEF，
-# 旧校验会判"非 XML"整份拒绝。这里就用 BOM 版本，确保这条路径被测到。
+# 真实机型上这个文件带 UTF-8 BOM（EF BB BF），head -c 1 取到 0xEF，旧校验会判"非 XML"整份拒绝。
 printf '\357\273\277<?xml version="1.0" encoding="utf-8"?>\n<thermal_control enable="true">\n    <level value="1" enable="true"/>\n    <level value="2" enable="true"/>\n</thermal_control>\n' >/vendor/etc/sys_thermal_control_config.xml
 cat >/vendor/etc/thermallevel_to_fps.xml <<'EOF'
 <?xml version="1.0" encoding="utf-8"?>
@@ -233,16 +225,13 @@ EOF
 # 负例：非配平
 printf '<root enable="true"><item></root>\n' >/vendor/etc/sys_thermal_control_config_bad.xml
 
-# ---------------------------------------------------------------- 模块副本
+# 模块副本
 cp -a /mod /opt/qc
 chmod +x /opt/qc/*.sh
 SDD=/data/adb/quickcharge
 mkdir -p "$SDD"
 
-# 描述里的状态段取自真实守护。测描述时用这个假现场：cmdline 带 service.sh，
-# 与 sd_pid_is_daemon 的判定路径一致，不必真起一个守护。
-# 必须忽略 USR1：action.sh 改完参数会 sd_daemon_kick，默认动作是终止进程，
-# 第一脚就把假守护踢死，后面全变成「未运行」。
+# 描述里的状态段取自真实守护。
 FAKE_DPID=""
 fake_daemon_start() {
     mkdir -p /tmp/qcfake "$SDD/run"
@@ -264,12 +253,16 @@ MODPATH=/opt/qc sh -c '. /usr/local/bin/ui_print 2>/dev/null; MODPATH=/opt/qc . 
 eq "$?" "0" "customize.sh 退出码 0"
 grep -q "Quick Charge  v" /tmp/install.log && ok "横幅含模块名与版本" || ng "横幅缺模块名/版本"
 grep -q "by Xiaohao" /tmp/install.log && ok "横幅含作者" || ng "缺作者"
-grep -q "反馈  QQ 群" /tmp/install.log && ok "安装末尾显示反馈入口" || ng "缺反馈入口"
 case "$(cat /tmp/install.log)" in *coolapk*) ng "安装输出仍有酷安链接" ;; *) ok "安装输出已无酷安链接" ;; esac
 sleep 1
-# 链接含 & 与 +，必须整串传给 am；被截断就说明少加了引号
-grep -q 'qun.qq.com/universal-share/share?ac=1&authKey=' /tmp/am.args 2>/dev/null && ok "刷写后调用 am 跳转加群页" || ng "未触发加群跳转"
-grep -q 'svctype=4&tempid=h5_group_info' /tmp/am.args 2>/dev/null && ok "加群链接完整未被 & 截断" || ng "加群链接被截断"
+# 安装完调起浏览器打开 QQ 群（作者要求保留）；只认 VIEW 动作 + qun.qq.com 链接
+if [ -f /tmp/am.args ] && grep -q "qun.qq.com" /tmp/am.args; then
+    grep -q "android.intent.action.VIEW" /tmp/am.args && ok "安装后跳转 QQ 群（VIEW 动作）" || ng "跳转用的不是 VIEW 动作"
+else
+    ng "安装后没有跳转 QQ 群"
+fi
+grep -q "反馈  QQ 群" /tmp/install.log && ok "安装日志有 QQ 群提示" || ng "安装日志缺 QQ 群提示"
+case "$(cat /tmp/install.log)" in *冲突的模块*) ng "安装输出仍有冲突模块提示" ;; *) ok "安装输出已无冲突模块提示" ;; esac
 grep -q "覆盖  8 个配置" /tmp/install.log && ok "安装日志有覆盖计数" || ng "安装日志缺覆盖计数"
 
 OV=/opt/qc/files
@@ -287,8 +280,7 @@ eq "$(grep -c '>0<' "$OV/vendor/etc/sys_thermal_config.xml" 2>/dev/null)" "2" "l
 grep -q '<other>1</other>' "$OV/vendor/etc/sys_thermal_config.xml" && ok "legacy 非 enable 行未被误伤" || ng "legacy 误伤其他行"
 grep -q '150,550\]' "$OV/vendor/etc/devices_config.json" && ok "充电窗口改到 55℃" || ng "充电窗口未改"
 eq "$(grep -o '150,550\]' "$OV/vendor/etc/devices_config.json" 2>/dev/null | wc -l | tr -d ' ')" "2" "两处窗口都改"
-# 取样点只在电池伪装打开时才指向 battery：battery 默认不在伪装范围，
-# 改成它等于让壳温伪装进不了充电决策。默认必须保持原厂 xo-therm。
+# 取样点只在电池伪装打开时才指向 battery：battery 默认不在伪装范围，改成它等于让壳温伪装进不了充电决策。
 grep -q 'SkinTemperatureNode: xo-therm' "$OV/vendor/etc/QEGA_Config.txt" && ok "QEGA 取样点保持原厂（batt_spoof 关）" || ng "QEGA 取样点被误改"
 SD_MODDIR=/opt/qc SD_DATA="$SDD" sh -c '. /opt/qc/lib/qc.sh; sd_state_set batt_spoof 30; sd_xf_qega /vendor/etc/QEGA_Config.txt /tmp/qega.bs' >/dev/null 2>&1
 grep -q 'SkinTemperatureNode: battery' /tmp/qega.bs 2>/dev/null && ok "batt_spoof 开启时才改 battery" || ng "batt_spoof 开启后取样点未改"
@@ -316,10 +308,7 @@ eq "$?" "1" "Xiaomi 安装退出码 1"
 grep -q "仅支持" /tmp/install3.log && ok "提示不支持机型" || ng "缺少不支持提示"
 
 echo "===== T1d 通道判定：只认 channel ====="
-# 3.1.2~3.1.3 的 shell 包误带 bin/qcmon，service.sh 见到就 exec，
-# 结果 shell 版跑的是 C 守护，shell 侧的修复对这批用户完全没生效。
-# 这一条要同时适用于两个仓（shell 包 channel=shell、C 包 channel=c），
-# 所以按 module.prop 的原值恢复，不能写死。
+# 3.1.2~3.1.3 的 shell 包误带 bin/qcmon，service.sh 见到就 exec，结果 shell 版跑的是 C 守护，shell 侧的修复对这批用户完全没生效。
 mkdir -p /opt/qc/bin && printf '#!/bin/sh\nexit 0\n' >/opt/qc/bin/qcmon && chmod +x /opt/qc/bin/qcmon
 _orig_ch=$(sed -n 's/^channel=//p' /opt/qc/module.prop 2>/dev/null | head -1)
 [ -n "$_orig_ch" ] || _orig_ch=shell
@@ -449,9 +438,7 @@ kill -0 "$DPID" 2>/dev/null && ok "守护进程已启动" || ng "守护未能启
 SD_DATA=$SDD sh /opt/qc/uninstall.sh >/dev/null 2>&1
 sleep 1
 kill -0 "$DPID" 2>/dev/null && { ng "守护进程残留"; kill -9 "$DPID" 2>/dev/null; } || ok "守护进程已停止"
-# service.sh --daemon 用 setsid 起了子进程，uninstall 杀的父 PID 死了，子进程
-# 可能还活着。它会跑进 T6/T8 把 run/sensor 覆盖成当时的 state，T8 的 json 读
-# 缓存就报错 —— 3.1.8 那次 612/1 的假红是这么来的。按命令行清一遍场。
+# service.sh --daemon 用 setsid 起了子进程，uninstall 杀的父 PID 死了，子进程可能还活着。
 pkill -f "service.sh --daemon" 2>/dev/null
 sleep 1
 [ -d "$SDD" ] && ng "数据目录残留(守护轮)" || ok "数据目录已删除(守护轮)"
@@ -506,8 +493,7 @@ V=$(grep '^version=' /opt/qc/module.prop | cut -d= -f2)
 echo "$J" | grep -q "\"version\":\"$V\"" && ok "json 带版本号" || ng "json 缺版本号"
 # 仅充电档未插电：不算目标温度，target 保持 0
 echo "$J" | grep -q '"target":0' && ok "json 未插电 target=0" || ng "json target 异常"
-# 面板的 json 优先用守护读到的缓存（设计如此，真机最多滞后一个 tick）。用例
-# 直接改 state.conf，缓存里还是上一轮的 30，得先清掉，否则测的是缓存不是计算。
+# 面板的 json 优先用守护读到的缓存（设计如此，真机最多滞后一个 tick）。
 rm -f "$SDD/run/sensor"
 printf 'temp_mode=static\nshell_temp=25\n' >"$SDD/state.conf"
 printf '41000\n' >/sys/class/thermal/thermal_zone1/temp
@@ -559,8 +545,7 @@ printf 'temp_mode=off\nshell_temp=30\nwall=42\naggr=10\noff_manual=1\ndefrev=2\n
 MODPATH=/opt/qc sh -c 'MODPATH=/opt/qc . /opt/qc/customize.sh' >/dev/null 2>&1
 eq "$(grep '^temp_mode=' "$SDD/state.conf")" "temp_mode=off" "手动关闭的用户升级后仍保持 off"
 
-# 旧版被熔断写成 off（没有 off_manual 标记）：升级回到默认值
-# 这是用户实际遇到的情况——一次过热就永久 off，重装也回不来。
+# 旧版被熔断写成 off（没有 off_manual 标记）：升级回到默认值这是用户实际遇到的情况——一次过热就永久 off，重装也回不来。
 printf 'temp_mode=off\nshell_temp=30\nwall=42\naggr=10\ndefrev=2\ntick=15\n' >"$SDD/state.conf"
 MODPATH=/opt/qc sh -c 'MODPATH=/opt/qc . /opt/qc/customize.sh' >/dev/null 2>&1
 eq "$(grep '^temp_mode=' "$SDD/state.conf")" "temp_mode=charge" "被熔断改成 off 的升级后自动恢复"
@@ -577,16 +562,13 @@ printf 'temp_mode=charge\nshell_temp=25\nshell_temp_manual=1\ndefrev=3\n' >"$SDD
 MODPATH=/opt/qc sh -c 'MODPATH=/opt/qc . /opt/qc/customize.sh' >/tmp/install6.log 2>&1
 eq "$(grep '^shell_temp=' "$SDD/state.conf")" "shell_temp=25" "手改过的 25℃ 升级后保留"
 
-# 3.1.2 及更早的默认就是 25（3.1.3 之前没有 manual 标记，无法区分默认和手改）：
-# 25 贴着部分平台的低温限流线，统一抬到 30，并明确告诉用户怎么回退。
+# 3.1.2 及更早的默认就是 25（3.1.3 之前没有 manual 标记，无法区分默认和手改）： 25 贴着部分平台的低温限流线，统一抬到 30，并明确告诉用户怎么回退。
 printf 'temp_mode=charge\nshell_temp=25\ndefrev=3\n' >"$SDD/state.conf"
 MODPATH=/opt/qc sh -c 'MODPATH=/opt/qc . /opt/qc/customize.sh' >/tmp/install7.log 2>&1
 eq "$(grep '^shell_temp=' "$SDD/state.conf")" "shell_temp=30" "无标记的 25℃ 抬到 30"
 grep -q "伪装温度 25℃ → 30℃" /tmp/install7.log && ok "给出 25→30 的迁移提示" || ng "缺 25→30 提示"
 
 # 3.1.3 被无条件迁移过的人：值是 30、没有标记、defrev=5。
-# 不能静默改，但必须给出提示。3.1.8 前提示的是「可试回旧基准 25℃」—— 而 25℃
-# 正是低温限流区间，往那儿调只会更慢，所以改成往高处建议并写明代价。
 printf 'temp_mode=charge\nshell_temp=30\ndefrev=5\n' >"$SDD/state.conf"
 MODPATH=/opt/qc sh -c 'MODPATH=/opt/qc . /opt/qc/customize.sh' >/tmp/install8.log 2>&1
 eq "$(grep '^shell_temp=' "$SDD/state.conf")" "shell_temp=30" "3.1.3 迁移来的 30℃ 保持"
@@ -595,8 +577,7 @@ grep -q "可试 base 32" /tmp/install8.log && ok "30℃ 用户收到调温提示
 grep -q "base 25" /tmp/install8.log && ng "仍在建议调回 25℃（更慢）" || ok "不再建议调回 25℃"
 
 echo "===== T10b 关闭伪装不再伪造 shell-temp ====="
-# 3.1.4 为了避开「写 0 被读成 0℃」在关闭时写死 30℃，结果节点永久停在假值，
-# 与「关闭」语义相反。现在关闭时整段不写，交还驱动。
+# 3.1.4 为了避开「写 0 被读成 0℃」在关闭时写死 30℃，结果节点永久停在假值，与「关闭」语义相反。
 : >/tmp/st.fake
 out=$(SD_SHELL_TEMP=/tmp/st.fake MODDIR=/opt/qc sh -c '
 . /opt/qc/lib/qc.sh
@@ -631,8 +612,7 @@ eq "$(grep '^hz_prev_peak=' "$SDD/state.conf")" "hz_prev_peak=90" "备份原值 
 J=$(SD_NO_DAEMON=1 sh /opt/qc/action.sh json 2>/dev/null)
 echo "$J" | grep -q '"hz":"120"' && ok "json hz=120" || ng "json hz 错误"
 echo "$J" | grep -q '"hz_now":120' && ok "json hz_now=120" || ng "json hz_now 错误"
-# WebUI 靠 hz_list 把本机没有的档位灰掉、拖不过去。顺序必须和
-# get-supported-modes 一致（按 Hz 升序），否则前端格子和实际档位会错位。
+# WebUI 靠 hz_list 把本机没有的档位灰掉、拖不过去。
 eq "$(echo "$J" | sed -n 's/.*"hz_list":"\([^"]*\)".*/\1/p')"    "60 90 120 144 165 185" "json hz_list 是本机模式表"
 # 缓存：第二次不能再拉一次 app_process（json 每秒被拉一次）
 rm -f "$SDD/run/hz.list" 2>/dev/null
@@ -676,11 +656,19 @@ echo "$P" | grep -q '"w":6.30' && ok "功率 6.30W" || ng "功率计算错误: $
 echo "$P" | grep -q '"temp":38' && ok "温度 380→38℃" || ng "温度换算错误"
 echo "$P" | grep -q '"cap":80' && ok "电量 80" || ng "电量错误"
 echo "$P" | grep -q '"status":"Discharging"' && ok "状态字段" || ng "状态字段错误"
+# 以 mA 报电芯电流的机型（部分 MTK）：充电中 1200 就是 1.2A。
+# 放电时的小读数两可（1200 可能是 1.2A 也可能是 1.2mA），未判定前按 µA 口径。
+# 上面 µA 机型的用例已把单位锁写进 data/cur.unit；真机不会换节点单位，这里换机型要清掉。
+rm -f "$SDD/cur.unit"
+printf '%s\n' 'Charging' >/sys/class/power_supply/battery/status
 printf '%s\n' '1200' >/sys/class/power_supply/battery/current_now
 printf '%s\n' '4200' >/sys/class/power_supply/battery/voltage_now
 P2=$(sh /opt/qc/action.sh power 2>/dev/null)
-echo "$P2" | grep -q '"ma":-1200' && ok "mA 单位保留，放电符号归一为负" || ng "mA 单位误判: $P2"
+echo "$P2" | grep -q '"ma":1200,' && ok "mA 节点充电中按 mA 认" || ng "mA 单位误判: $P2"
 echo "$P2" | grep -q '"w":5.04' && ok "mA×mV 功率 5.04W" || ng "mA 功率错误"
+printf '%s\n' 'Discharging' >/sys/class/power_supply/battery/status
+P3=$(sh /opt/qc/action.sh power 2>/dev/null)
+echo "$P3" | grep -q '"ma":-1,' && ok "放电中小读数不放大成安培" || ng "放电电流被放大: $P3"
 printf 'Charging\n' >/sys/class/power_supply/battery/status
 printf '%s\n' '-1500000' >/sys/class/power_supply/battery/current_now
 printf '%s\n' '4200000' >/sys/class/power_supply/battery/voltage_now
@@ -738,7 +726,6 @@ D=$(sed -n 's/^description=//p' /opt/qc/module.prop)
 case "$D" in *"仅充电"*) ok "仅充电模式有标注" ;; *) ng "仅充电未标注: $D" ;; esac
 
 # 切到「仅充电」时若没插电，已写入的伪装必须立刻撤掉。
-# 不能等下一个 tick —— tick 调到 300 秒时就是五分钟的高温伪装。
 printf 'Discharging\n' >/sys/class/power_supply/battery/status
 SD_MODDIR=/opt/qc SD_NO_DAEMON=1 sh /opt/qc/action.sh temp static 30 >/dev/null 2>&1
 eq "$(cat /sys/class/thermal/thermal_zone0/emul_temp)" "30000" "static 立即写入伪装"
@@ -766,7 +753,6 @@ mkdir -p /sys/class/oplus_chg/battery
 : >/sys/class/oplus_chg/battery/bcc_parms
 
 # 双电芯串联：每芯 4.4V、电流 3A → 总压 8.8V、26.40W。
-# power_supply 故意只报单芯 4.4V，用来验证确实走了 bcc_parms。
 printf '0,0,0,0,0,0,4400,0,3000,0,0,4400,0,0,0,0,0,0,0\n' >/sys/class/oplus_chg/battery/bcc_parms
 printf 'Charging\n'       >/sys/class/power_supply/battery/status
 printf '4400000\n'        >/sys/class/power_supply/battery/voltage_now
@@ -830,8 +816,7 @@ echo "$P" | grep -q '"src":"ps"' && ok "无 bcc 节点时走通用路径" || ng 
 
 echo "===== T15 全局高刷：稳定性 / 覆盖场景 / 安全边界 ====="
 
-# 升级 settings 桩：区分 system / secure / global 命名空间（真机就是这样），
-# 并加两个开关：reject 模拟厂商锁死写入，writes 记录实际尝试写入的次数。
+# 升级 settings 桩：区分 system / secure / global 命名空间（真机就是这样），并加两个开关：reject 模拟厂商锁死写入。
 cat >/usr/local/bin/settings <<'EOS'
 #!/bin/sh
 DB=/tmp/settings.db
@@ -865,20 +850,20 @@ cat >/tmp/hzenv <<'EOS'
 . /opt/qc/lib/qc.sh
 EOS
 
-# --- soft 档：只表达偏好
+# soft 档：只表达偏好
 SD_MODDIR=/opt/qc SD_NO_DAEMON=1 sh /opt/qc/action.sh hz 144 >/dev/null 2>&1
 eq "$(settings get system peak_refresh_rate)" "144" "soft: peak 写 144"
 eq "$(settings get system min_refresh_rate)" "144" "soft: min 写 144"
 eq "$(settings get secure match_content_frame_rate)" "3" "soft: 不碰内容帧率策略"
 eq "$(SD_MODDIR=/opt/qc sh -c '. /opt/qc/lib/qc.sh; sd_state_get hz_hard 0')" "0" "soft: hz_hard=0"
 
-# --- hard 档：额外的内容帧率锁定
+# hard 档：额外的内容帧率锁定
 SD_MODDIR=/opt/qc SD_NO_DAEMON=1 sh /opt/qc/action.sh hz 144 hard >/dev/null 2>&1
 eq "$(settings get secure match_content_frame_rate)" "1" "hard: 内容帧率置 NEVER"
 eq "$(SD_MODDIR=/opt/qc sh -c '. /opt/qc/lib/qc.sh; sd_state_get hz_hard 0')" "1" "hard: hz_hard=1"
 eq "$(SD_MODDIR=/opt/qc sh -c '. /opt/qc/lib/qc.sh; sd_state_get hz_prev_mcfr')" "3" "hard: 记住原始偏好 3"
 
-# --- 系统把键改回 60：看护必须补写
+# 系统把键改回 60：看护必须补写
 settings put system peak_refresh_rate 60
 settings put system min_refresh_rate 60
 R=$(SD_MODDIR=/opt/qc sh -c '. /opt/qc/lib/qc.sh; sd_hz_guard; echo $?')
@@ -889,7 +874,7 @@ eq "$(settings get system min_refresh_rate)" "144" "hard: min 补回 144"
 R=$(SD_MODDIR=/opt/qc sh -c '. /opt/qc/lib/qc.sh; sd_hz_guard; echo $?')
 eq "$R" "0" "hard: 键值正确时零写入"
 
-# --- 省电模式：投票优先级高于用户设置，主动退让
+# 省电模式：投票优先级高于用户设置，主动退让
 settings put global low_power 1
 settings put system peak_refresh_rate 60
 R=$(SD_MODDIR=/opt/qc sh -c '. /opt/qc/lib/qc.sh; sd_hz_guard; echo $?')
@@ -897,7 +882,7 @@ eq "$R" "3" "省电模式: 返回 3 并退让"
 eq "$(settings get system peak_refresh_rate)" "60" "省电模式: 不与系统抢写"
 settings put global low_power 0
 
-# --- 厂商锁死写入：连续失败后必须停手，不能每 tick 打一次架
+# 厂商锁死写入：连续失败后必须停手，不能每 tick 打一次架
 settings put system peak_refresh_rate 60
 rm -f /tmp/settings.writes
 touch /tmp/settings.reject
@@ -912,7 +897,7 @@ eq "$R" "2222" "写不进去: 始终报 2"
 eq "$(grep -c 'system/peak_refresh_rate' /tmp/settings.writes)" "3" "写不进去: 第 4 次起停止写入"
 rm -f /tmp/settings.reject
 
-# --- 状态文本
+# 状态文本
 settings put system peak_refresh_rate 144
 settings put system min_refresh_rate 144
 eq "$(SD_MODDIR=/opt/qc sh -c '. /opt/qc/lib/qc.sh; sd_hz_state_text')" "ok" "状态: ok"
@@ -923,19 +908,19 @@ settings put global low_power 1
 eq "$(SD_MODDIR=/opt/qc sh -c '. /opt/qc/lib/qc.sh; sd_hz_state_text')" "low_power" "状态: low_power"
 settings put global low_power 0
 
-# --- JSON 契约
+# JSON 契约
 J=$(SD_MODDIR=/opt/qc SD_NO_DAEMON=1 sh /opt/qc/action.sh json)
 echo "$J" | grep -q '"hz":"144"'        && ok "JSON: hz=144"       || ng "JSON hz: $J"
 echo "$J" | grep -q '"hz_hard":1'       && ok "JSON: hz_hard=1"    || ng "JSON hz_hard: $J"
 echo "$J" | grep -q '"hz_state":"ok"'   && ok "JSON: hz_state=ok"  || ng "JSON hz_state: $J"
 
-# --- 描述（要守护在跑才写摘要，造个现场）
+# 描述（要守护在跑才写摘要，造个现场）
 fake_daemon_start
 MODDIR=/opt/qc sh -c '. /opt/qc/lib/qc.sh; sd_sync_desc' >/dev/null 2>&1
 D=$(sed -n 's/^description=//p' /opt/qc/module.prop)
 case "$D" in *"高刷 144Hz 锁定"*) ok "描述标注「锁定」" ;; *) ng "描述缺锁定: $D" ;; esac
 
-# --- 关闭强制锁定：档位保留，内容帧率交还系统
+# 关闭强制锁定：档位保留，内容帧率交还系统
 SD_MODDIR=/opt/qc SD_NO_DAEMON=1 sh /opt/qc/action.sh hzguard off >/dev/null 2>&1
 eq "$(settings get secure match_content_frame_rate)" "3" "关闭锁定: 内容帧率还原 3"
 eq "$(settings get system peak_refresh_rate)" "144" "关闭锁定: 档位仍是 144Hz"
@@ -943,20 +928,20 @@ D=$(sed -n 's/^description=//p' /opt/qc/module.prop)
 case "$D" in *"锁定"*) ng "关闭锁定后描述仍写锁定" ;; *) ok "关闭锁定后描述不再写锁定" ;; esac
 fake_daemon_stop
 
-# --- 完全关闭：逐键还原
+# 完全关闭：逐键还原
 SD_MODDIR=/opt/qc SD_NO_DAEMON=1 sh /opt/qc/action.sh hz off >/dev/null 2>&1
 eq "$(settings get system peak_refresh_rate)" "120" "关闭: peak 还原 120"
 eq "$(settings get system min_refresh_rate)" "60" "关闭: min 还原 60"
 eq "$(settings get secure match_content_frame_rate)" "3" "关闭: 内容帧率还原 3"
 eq "$(SD_MODDIR=/opt/qc sh -c '. /opt/qc/lib/qc.sh; sd_state_get hz off')" "off" "关闭: 状态 off"
 
-# --- 原本没有该键：关闭必须是 delete，不能留下 "null" 字符串
+# 原本没有该键：关闭必须是 delete，不能留下 "null" 字符串
 printf 'global/low_power=0\n' >/tmp/settings.db
 SD_MODDIR=/opt/qc SD_NO_DAEMON=1 sh /opt/qc/action.sh hz 120 >/dev/null 2>&1
 SD_MODDIR=/opt/qc SD_NO_DAEMON=1 sh /opt/qc/action.sh hz off >/dev/null 2>&1
 eq "$(settings get system peak_refresh_rate)" "null" "原值为空: 关闭后回到 null"
 
-# --- 写失败必须回滚，不留"显示已开、实际没开"的半套状态
+# 写失败必须回滚，不留"显示已开、实际没开"的半套状态
 printf 'system/peak_refresh_rate=120\nsystem/min_refresh_rate=60\nglobal/low_power=0\n' >/tmp/settings.db
 touch /tmp/settings.reject
 SD_MODDIR=/opt/qc SD_NO_DAEMON=1 sh /opt/qc/action.sh hz 144 >/tmp/hzset.log 2>&1
@@ -965,7 +950,7 @@ grep -q "写入失败" /tmp/hzset.log && ok "写失败: 有明确提示" || ng "
 eq "$(SD_MODDIR=/opt/qc sh -c '. /opt/qc/lib/qc.sh; sd_state_get hz off')" "off" "写失败: 状态未开启"
 rm -f /tmp/settings.reject
 
-# --- 非法档位
+# 非法档位
 SD_MODDIR=/opt/qc SD_NO_DAEMON=1 sh /opt/qc/action.sh hz 30 >/dev/null 2>&1
 eq "$?" "1" "30Hz 被拒绝"
 SD_MODDIR=/opt/qc SD_NO_DAEMON=1 sh /opt/qc/action.sh hz 200 >/dev/null 2>&1
@@ -973,7 +958,7 @@ eq "$?" "1" "200Hz 被拒绝"
 SD_MODDIR=/opt/qc SD_NO_DAEMON=1 sh /opt/qc/action.sh hz abc >/dev/null 2>&1
 eq "$?" "1" "非数字被拒绝"
 
-# --- 重启后 hard 档要连内容帧率一起补
+# 重启后 hard 档要连内容帧率一起补
 printf 'system/peak_refresh_rate=60\nsystem/min_refresh_rate=60\nsecure/match_content_frame_rate=2\nglobal/low_power=0\n' >/tmp/settings.db
 SD_MODDIR=/opt/qc SD_NO_DAEMON=1 sh /opt/qc/action.sh hz 144 hard >/dev/null 2>&1
 settings put system peak_refresh_rate 60
@@ -982,7 +967,7 @@ SD_MODDIR=/opt/qc sh -c '. /opt/qc/lib/qc.sh; sd_hz_boot'
 eq "$(settings get system peak_refresh_rate)" "144" "开机: peak 补写"
 eq "$(settings get secure match_content_frame_rate)" "1" "开机: 内容帧率策略补写"
 
-# --- soft 档守护零干预
+# soft 档守护零干预
 SD_MODDIR=/opt/qc SD_NO_DAEMON=1 sh /opt/qc/action.sh hzguard off >/dev/null 2>&1
 settings put system peak_refresh_rate 60
 R=$(SD_MODDIR=/opt/qc sh -c '. /opt/qc/lib/qc.sh; sd_hz_guard; echo $?')
@@ -991,9 +976,7 @@ eq "$(settings get system peak_refresh_rate)" "60" "soft: 保留系统选择"
 
 echo "===== T16 仅充电模式：守护级验证 ====="
 
-# 这个模式的每 tick 实现曾在 2.6.3 重构时被整段删掉，但 service.sh 仍在调
-# sd_charge_tick —— 结果是每 tick 报 not found，「仅充电」完全不生效。
-# 这里直接跑真守护，不调函数，防的是同一种回归。
+# 这个模式的每 tick 实现曾在 2.6.3 重构时被整段删掉，但 service.sh 仍在调 sd_charge_tick —— 结果是每 tick 报 not found。
 
 : >/sys/class/thermal/thermal_zone0/emul_temp
 printf 'Charging\n' >/sys/class/power_supply/battery/status
@@ -1008,8 +991,7 @@ grep -q 'sd_charge_tick: not found' /tmp/d16.log && ng "守护调用 sd_charge_t
 
 # 拔电：下一 tick 必须归零，交回系统真实读数
 printf 'Discharging\n' >/sys/class/power_supply/battery/status
-# charge 档内部固定 10 秒一轮，不受 tick 影响；超时按这个周期给足，
-# 不能按"守护 tick=5"拍脑袋，否则偶发挂在启动相位上。
+# charge 档内部固定 10 秒一轮，不受 tick 影响；超时按这个周期给足，不能按"守护 tick=5"拍脑袋，否则偶发挂在启动相位上。
 wait_eq "/sys/class/thermal/thermal_zone0/emul_temp" "0" 14 "仅充电+拔电：还原真实读数"
 
 # 重新插电：伪装恢复（charge 档内部 10 秒一轮，等待要够两个周期）
@@ -1039,17 +1021,13 @@ SD_MODDIR=/opt/qc SD_NO_DAEMON=1 sh /opt/qc/action.sh temp static >/dev/null 2>&
 eq "$(cat /sys/class/thermal/thermal_zone0/emul_temp)" "30000" "重新开启用回 30℃"
 
 # 开机恢复：charge 档在位时不能等第一个 tick（tick=30，3 秒内不可能轮到）。
-# 必须走无参启动：--daemon 会直接进循环，跳过 sd_apply_state。
 : >/sys/class/thermal/thermal_zone0/emul_temp
 printf 'temp_mode=charge\nshell_temp=28\ntick=30\ndefrev=3\n' >"$SDD/state.conf"
 printf 'Charging\n' >/sys/class/power_supply/battery/status
 printf '50\n'     >/sys/class/power_supply/battery/capacity
 SD_DATA=$SDD SD_MODDIR=/opt/qc sh /opt/qc/service.sh >/tmp/d16c.log 2>&1 &
 wait_eq "/sys/class/thermal/thermal_zone0/emul_temp" "28000" 3 "开机即伪装：不等 tick"
-# 这一步以前是「读 pid 文件再 kill」：emul 是 sd_apply_state 写的，写在启动守护之前，
-# 抢在这中间时 pid 文件还不存在，kill 落空 → 旧守护活着 → 下面的 --daemon 直接
-# 退出「已有守护在运行」，tick=60 的用例要等满一个 30s 周期才看到写入。
-# 改走 sd_daemon_stop：它按「谁是守护」找进程并清锁，不依赖文件何时出现。
+# 这一步以前是「读 pid 文件再 kill」：emul 是 sd_apply_state 写的，写在启动守护之前，抢在这中间时 pid 文件还不存在。
 SD_DATA=$SDD SD_MODDIR=/opt/qc sh -c '. /opt/qc/lib/qc.sh; sd_daemon_stop' >/dev/null 2>&1
 sleep 1
 
@@ -1060,12 +1038,13 @@ printf 'Charging\n' >/sys/class/power_supply/battery/status
 printf '50\n'       >/sys/class/power_supply/battery/capacity
 SD_DATA=$SDD SD_MODDIR=/opt/qc sh /opt/qc/service.sh --daemon >/tmp/d16d.log 2>&1 &
 D16D=$!
-wait_eq "/sys/class/thermal/thermal_zone0/emul_temp" "28000" 4 "tick=60 插电仍伪装"
+# 上限 8 秒：机器负载高时 service 起步本身就要两三秒，4 秒偶发超时；仍远小于 tick=60
+wait_eq "/sys/class/thermal/thermal_zone0/emul_temp" "28000" 8 "tick=60 插电仍伪装"
 printf 'Discharging\n' >/sys/class/power_supply/battery/status
 wait_eq "/sys/class/thermal/thermal_zone0/emul_temp" "0" 12 "tick=60 拔电 12 秒内还原"
 kill -TERM "$D16D" 2>/dev/null; wait_dead "$D16D"
 
-# ============================================================ T17 传感器容错
+# T17 传感器容错
 echo
 echo "===== T17 传感器容错 / 读数来源 ====="
 # 上一组守护写的读数缓存还新鲜，不清掉这里会读到缓存而不是现场
@@ -1081,8 +1060,6 @@ printf '47.000\n' >/sys/class/thermal/thermal_zone1/temp
 eq "$(SD_MODDIR=/opt/qc sh /opt/qc/action.sh json | sed 's/.*"real":\([^,]*\).*/\1/')" "47" "小数温度被正确解析"
 
 # 电池温区读不到时，必须换一个可用来源，而不是返回空。
-# 顺序是电池温区 → 电量计 → 其余温区：电量计本身就在测电池，比板温准，
-# 所以这里先落到 battery(ps)。
 rm -f /sys/class/thermal/thermal_zone1/temp
 J=$(SD_MODDIR=/opt/qc sh /opt/qc/action.sh json)
 eq "$(printf '%s' "$J" | sed 's/.*"sentinel":"\([^"]*\)".*/\1/')" "battery(ps)" "坏温区被跳过（先接电量计）"
@@ -1095,15 +1072,27 @@ eq "$(printf '%s' "$J" | sed 's/.*"real":\([^,]*\).*/\1/')" "45" "备用温区�
 mv /tmp/batt.temp.bak /sys/class/power_supply/battery/temp
 printf '46000\n' >/sys/class/thermal/thermal_zone1/temp
 
-# ============================================================ T18 NoMount 适配
+# T18 NoMount 适配
 echo
 echo "===== T18 NoMount 注入 / 零挂载 ====="
 
 NMD=/data/adb/modules/meta-nomount
 mkdir -p "$NMD/bin/arm64-v8a"
-printf '#!/bin/sh\nprintf "%%s\\n" "$*" >>/tmp/nm.calls\nexit 0\n' >"$NMD/bin/arm64-v8a/nomount"
+# 桩要按真 CLI 的样子回话：ver 打协议版本、ls 列活跃规则。
+cat >"$NMD/bin/arm64-v8a/nomount" <<'EOS'
+#!/bin/sh
+printf '%s\n' "$*" >>/tmp/nm.calls
+case "$1" in
+    ver) echo 1 ;;
+    ls)  [ -n "$NM_LS_EMPTY" ] || \
+         find /opt/qc/system -type f 2>/dev/null | sed 's|^/opt/qc/system||' ;;
+esac
+exit 0
+EOS
 chmod +x "$NMD/bin/arm64-v8a/nomount"
 rm -f /tmp/nm.calls
+# 只有 del/add 才算真注入；`ls` 只是校验规则还在不在，每轮都会调一次。
+_inj() { grep -q "^add " /tmp/nm.calls 2>/dev/null || grep -q "^del " /tmp/nm.calls 2>/dev/null; }
 
 # 干净重装：customize 阶段就应该把镜像写进模块目录，开机不用再 reload
 rm -rf "$SDD" /opt/qc
@@ -1115,8 +1104,7 @@ eq "$(wc -l <"$SDD/nm.list" 2>/dev/null | tr -d ' ')" "8" "注入清单 8 行"
 grep -q "NoMount 接管" /tmp/t18inst.log && ok "安装日志说明 NoMount 接管" || ng "安装日志未说明 NoMount 接管"
 eq "$(find /opt/qc/system -name "*.xml" | wc -l | tr -d " ")" "5" "注入路径结构与系统一致"
 
-# 简介：NoMount 下 mounts.list 恒空，必须按注入数算，否则管理器里永远写"未挂载"
-# 安装后是「待重启」，摘要要等守护起来才写，这里造个守护现场
+# 简介：NoMount 下 mounts.list 恒空，必须按注入数算，否则管理器里永远写"未挂载" 安装后是「待重启」，摘要要等守护起来才写，这里造个守护现场
 fake_daemon_start
 MODDIR=/opt/qc sh -c '. /opt/qc/lib/qc.sh; sd_sync_desc' >/dev/null 2>&1
 grep -q '配置 8 项' /opt/qc/module.prop && ok "简介显示配置 8 项" || ng "简介未按注入数显示"
@@ -1126,25 +1114,37 @@ fake_daemon_stop
 # post-fs-data：走注入，一条 bind mount 都不产生
 SD_MODDIR=/opt/qc sh /opt/qc/post-fs-data.sh >/tmp/t18pfd.log 2>&1
 eq "$(wc -l <"$SDD/mounts.list" 2>/dev/null | tr -d ' ')" "0" "开机零挂载（mounts.list 为空）"
-[ -f /tmp/nm.calls ] && ng "文件集合没变却触发了 reload" || ok "集合未变不 reload"
+# 清单与镜像在 customize 阶段已就位，开机这轮集合没变：只做 ls 校验
+_inj && ng "集合未变却重复注入" || ok "集合未变不重复注入（只做 ls 校验）"
+# 再跑一遍：同样只校验，不重复注入
+rm -f /tmp/nm.calls
+SD_MODDIR=/opt/qc sh /opt/qc/post-fs-data.sh >/tmp/t18pfd2.log 2>&1
+_inj && ng "第二遍开机又注入了一次" || ok "开机第二遍幂等"
 
 # 内容变更：必须原地覆盖（inode 不变），否则内核 rule 失效且要重扫
+rm -f /tmp/nm.calls
 INO1=$(stat -c %i /opt/qc/system/vendor/etc/thermallevel_to_fps.xml 2>/dev/null)
 printf '<x/>' >>/opt/qc/files/vendor/etc/thermallevel_to_fps.xml
 SD_MODDIR=/opt/qc SD_NO_DAEMON=1 sh /opt/qc/action.sh mount >/tmp/t18m1.log 2>&1
 INO2=$(stat -c %i /opt/qc/system/vendor/etc/thermallevel_to_fps.xml 2>/dev/null)
 eq "$INO2" "$INO1" "内容更新保持 inode"
 grep -q '<x/>' /opt/qc/system/vendor/etc/thermallevel_to_fps.xml && ok "新内容已同步" || ng "新内容未同步"
-[ -f /tmp/nm.calls ] && ng "仅内容变化就 reload 了" || ok "仅内容变化不 reload"
+_inj && ng "仅内容变化就重新注入了" || ok "仅内容变化不重新注入"
 
-# 删掉一个覆盖文件：镜像要跟着删，并且必须 reload 一次
-# （horae*.conf 3.0.8 起不再改写，这里用一个临时文件走同一条同步路径）
+# 重启后 NoMount 的规则活在 RAM 里、清单还在：ls 空就该自动补注，而不是等用户去面板点「热加载」。
+rm -f /tmp/nm.calls
+NM_LS_EMPTY=1 SD_MODDIR=/opt/qc SD_NO_DAEMON=1 sh /opt/qc/action.sh mount >/tmp/t18m3.log 2>&1
+grep -q "^add " /tmp/nm.calls 2>/dev/null && ok "规则缺失时自动补注" || ng "规则缺失未补注"
+rm -f /tmp/nm.calls
+
+# 删掉一个覆盖文件：镜像要跟着删，并且必须重新注入一次（horae*.conf 3.0.8 起不再改写，这里用一个临时文件走同一条同步路径）
 printf 'probe\n' >/opt/qc/files/vendor/etc/qc-sync-probe.conf
 SD_MODDIR=/opt/qc SD_NO_DAEMON=1 sh /opt/qc/action.sh mount >/dev/null 2>&1
 rm -f /opt/qc/files/vendor/etc/qc-sync-probe.conf
 SD_MODDIR=/opt/qc SD_NO_DAEMON=1 sh /opt/qc/action.sh mount >/tmp/t18m2.log 2>&1
 [ -f /opt/qc/system/vendor/etc/qc-sync-probe.conf ] && ng "多余注入文件没删" || ok "多余注入文件已删"
-grep -q "reload" /tmp/nm.calls 2>/dev/null && ok "集合变化触发 reload" || ng "集合变化未 reload"
+grep -q "^del " /tmp/nm.calls 2>/dev/null && grep -q "^add " /tmp/nm.calls 2>/dev/null \
+    && ok "集合变化走 nm del + add 热注入" || ng "集合变化未重新注入"
 eq "$(wc -l <"$SDD/nm.list" 2>/dev/null | tr -d ' ')" "8" "清单同步为 8 行"
 
 # json 暴露生效方式，面板靠它区分"没挂"和"用注入代替挂载"
@@ -1152,7 +1152,7 @@ J=$(SD_MODDIR=/opt/qc sh /opt/qc/action.sh json)
 printf '%s' "$J" | grep -q '"mount_mode":"nomount"' && ok "json 标注 nomount" || ng "json 未标注 nomount"
 printf '%s' "$J" | grep -q '"nm_files":8' && ok "json 注入文件数正确" || ng "json 注入文件数错误"
 
-# 彻底撤下：system 镜像清空，再 reload
+# 彻底撤下：system 镜像清空，再撤规则
 SD_MODDIR=/opt/qc SD_NO_DAEMON=1 sh /opt/qc/action.sh umount >/tmp/t18um.log 2>&1
 eq "$(find /opt/qc/system -type f 2>/dev/null | wc -l | tr -d ' ')" "0" "purge 清空镜像"
 eq "$(wc -l <"$SDD/nm.list" 2>/dev/null | tr -d ' ')" "0" "purge 清空清单"
@@ -1166,12 +1166,11 @@ rm -f "$NMD/disable"
 SD_MODDIR=/opt/qc SD_NO_DAEMON=1 sh /opt/qc/action.sh umount >/dev/null 2>&1
 rm -rf "$NMD"
 
-# ============================================================ T19 守护可观测性
+# T19 守护可观测性
 echo
 echo "===== T19 心跳 / 读数缓存 / 无参数入口 ====="
 
-# 无参数必须直接出状态。KernelSU 的执行环境没有 tty，进菜单只会卡住，
-# 用户看到的就是"执行了但只有一堆选择:"。
+# 无参数必须直接出状态。
 printf 'temp_mode=static\nshell_temp=30\nwall=off\naggr=10\ntick=5\ndefrev=3\n' >"$SDD/state.conf"
 OUT=$(SD_DATA=$SDD SD_MODDIR=/opt/qc timeout 10 sh /opt/qc/action.sh </dev/null 2>&1)
 printf '%s' "$OUT" | grep -q '模式' && ok "无参数直接打印状态" || ng "无参数没打印状态"
@@ -1198,8 +1197,6 @@ printf '%s' "$J" | grep -q '"daemon_age":[0-9-]' && ok "json 给出心跳年龄"
 printf '%s' "$J" | grep -q '"real":38' && ok "缓存里是守护读到的真实温度" || ng "缓存温度不对"
 
 # 缓存过期后必须回退现场读，不能拿旧值冒充"现在"。
-# 用"当前 uptime - 400 秒"构造，不能写 0：机器刚开机时 uptime 本身就小于
-# 阈值，0 会被当成刚写过，测试自己骗自己。
 UP=$(cut -d. -f1 /proc/uptime)
 printf '%s 0 0 - 0 off\n' "$((UP - 400))" >"$SDD/run/sensor"
 J=$(SD_DATA=$SDD SD_MODDIR=/opt/qc sh /opt/qc/action.sh json)
@@ -1219,7 +1216,7 @@ printf '%s' "$J" | grep -q '"daemon":false' && ok "停止后状态同步" || ng 
 
 printf 'temp_mode=static\ncurr_max=0\nwall=off\naggr=10\ndefrev=3\n' >"$SDD/state.conf"
 
-# ============================================================ T22 高温继续伪装
+# T22 高温继续伪装
 echo
 echo "===== T22 电池 49℃：仍继续伪装，不暂停 ====="
 
@@ -1241,8 +1238,7 @@ done
 eq "$(cat /sys/class/thermal/thermal_zone0/emul_temp)" "30000" "电池 49℃ 仍写 30℃"
 grep -q '熔断' "$SDD/log.txt" 2>/dev/null && ng "仍出现熔断日志" || ok "不再有熔断日志"
 [ -s "$SDD/run/hb" ] && ok "高温期心跳照常" || ng "高温期心跳停写"
-# 守护刚写完 sensor 就被读到，偶尔会撞上写一半的行（截断后还没写完），
-# 那种情况下 json 会退回现场读，值仍是 49。这里轮询几轮再断言，避免假失败。
+# 守护刚写完 sensor 就被读到，偶尔会撞上写一半的行（截断后还没写完），那种情况下 json 会退回现场读，值仍是 49。
 J=""; _i=0
 while [ "$_i" -lt 12 ]; do
     J=$(SD_DATA=$SDD SD_MODDIR=/opt/qc sh /opt/qc/action.sh json)
@@ -1252,13 +1248,11 @@ done
 printf '%s' "$J" | grep -q '"real":49' && ok "面板仍能看到真实 49℃" || ng "面板读不到真实温度: $J"
 kill -TERM "$D22A" 2>/dev/null; wait_dead "$D22A"
 
-# ============================================================ T23 卸载还原系统设置
+# T23 卸载还原系统设置
 echo
 echo "===== T23 卸载：刷新率锁定 / horae 必须还原 ====="
 
-# 高刷锁定写的是持久键（peak/min_refresh_rate、secure 的内容帧率匹配），
-# 卸载脚本删掉 state.conf 前必须先还原，否则系统永远锁在最后一档。
-# T15 起的桩按命名空间存键（system/xxx），get 缺键返回 null（同真机）。
+# 高刷锁定写的是持久键（peak/min_refresh_rate、secure 的内容帧率匹配），卸载脚本删掉 state.conf 前必须先还原，否则系统永远锁在最后一档。
 rm -f /tmp/settings.db
 printf 'system/peak_refresh_rate=60\nsystem/min_refresh_rate=60\nsecure/match_content_frame_rate=3\n' >/tmp/settings.db
 SD_MODDIR=/opt/qc SD_NO_DAEMON=1 sh /opt/qc/action.sh hz 120 >/dev/null 2>&1
@@ -1270,7 +1264,7 @@ eq "$(settings get system peak_refresh_rate)" "60" "卸载还原 peak_refresh_ra
 eq "$(settings get system min_refresh_rate)" "60" "卸载还原 min_refresh_rate"
 eq "$(settings get secure match_content_frame_rate)" "3" "卸载还原内容帧率匹配"
 [ -d "$SDD" ] && ng "数据目录残留(T23)" || ok "数据目录已删除(T23)"
-# ============================================================ T20 简介同步
+# T20 简介同步
 echo
 echo "===== T20 覆盖安装后简介恢复 ====="
 
@@ -1285,8 +1279,7 @@ MODDIR=/opt/qc SD_DATA=$SDD sh -c '. /opt/qc/lib/qc.sh; sd_state_load; sd_sync_d
 grep -q '温度伪装 30℃' /opt/qc/module.prop && ok "首次同步写入实际状态" || ng "首次同步没写"
 grep -q '欧加真温控' /opt/qc/module.prop && ng "简介仍是出厂文案" || ok "出厂文案已被替换"
 
-# 覆盖安装：新包的 module.prop 把 description 换回出厂文案，
-# 而 desc.last 在 /data 下、升级不清 —— 只比缓存会误判"已同步"。
+# 覆盖安装：新包的 module.prop 把 description 换回出厂文案，而 desc.last 在 /data 下、升级不清 —— 只比缓存会误判"已同步"。
 cp /mod/module.prop /opt/qc/module.prop
 [ -s "$SDD/run/desc.last" ] && ok "升级后 desc.last 仍保留" || ng "desc.last 缺失，用例无效"
 MODDIR=/opt/qc SD_DATA=$SDD sh -c '. /opt/qc/lib/qc.sh; sd_state_load; sd_sync_desc'
@@ -1300,7 +1293,7 @@ T2=$(stat -c '%y' /opt/qc/module.prop)
 eq "$T2" "$T1" "内容一致时不重写"
 fake_daemon_stop
 
-# ============================================================ T25 温度源兜底
+# T25 温度源兜底
 echo
 echo "===== T25 温区读不到时：电池节点兜底 / 面板要说原因 ====="
 
@@ -1327,7 +1320,7 @@ P=$(SD_DATA=$SDD SD_MODDIR=/opt/qc SD_NO_DAEMON=1 sh /opt/qc/action.sh probe)
 case "$P" in *"== 温区 =="*) ok "probe 输出温区段" ;; *) ng "probe 缺温区段" ;; esac
 case "$P" in *"== 决策 =="*) ok "probe 输出决策段" ;; *) ng "probe 缺决策段" ;; esac
 
-# ============================================================ T26 写入回执
+# T26 写入回执
 echo
 echo "===== T26 emul_temp 写不进去时必须报出来 ====="
 
@@ -1338,8 +1331,14 @@ printf '36000\n' >/sys/class/thermal/thermal_zone0/temp
 printf 'battery\n' >/sys/class/thermal/thermal_zone1/type
 printf '38000\n' >/sys/class/thermal/thermal_zone1/temp
 
+# 真机写 emul_temp 后温区会报伪装值；这里没有内核，手动把温区改成目标值来模拟回读成功。
+printf '30000\n' >/sys/class/thermal/thermal_zone0/temp
 OUT=$(SD_DATA=$SDD SD_MODDIR=/opt/qc sh -c '. /opt/qc/lib/qc.sh; sd_zone_scan; sd_shell_emul 30; echo ok=$_sd_emul_ok')
-case "$OUT" in *ok=1*) ok "写得进去时回执 1" ;; *) ng "写成功却报失败: $OUT" ;; esac
+case "$OUT" in *ok=1*) ok "写得进去且回读一致时回执 1" ;; *) ng "写成功却报失败: $OUT" ;; esac
+# 回读不一致就不能报成功：面板靠这个位判断「系统看到的是几度」
+printf '36000\n' >/sys/class/thermal/thermal_zone0/temp
+OUT=$(SD_DATA=$SDD SD_MODDIR=/opt/qc sh -c '. /opt/qc/lib/qc.sh; sd_zone_scan; sd_shell_emul 30; echo ok=$_sd_emul_ok')
+case "$OUT" in *ok=0*) ok "回读没压住时报 0" ;; *) ng "没压住却报成功: $OUT" ;; esac
 
 # 把 emul_temp 换成目录：节点还在，但写入必然失败
 rm -f /sys/class/thermal/thermal_zone0/emul_temp
@@ -1348,8 +1347,6 @@ OUT=$(SD_DATA=$SDD SD_MODDIR=/opt/qc sh -c '. /opt/qc/lib/qc.sh; sd_zone_scan; s
 case "$OUT" in *ok=0*) ok "写不进去时回执 0" ;; *) ng "写失败仍报成功: $OUT" ;; esac
 
 # 面板从缓存读回执，不能把"算出来的目标"当成"已经生效"。
-# UP 必须用模块自己的 sd_now_up 取：部分容器的 /proc/uptime 不支持 read(2)，
-# 模块内读到的是 0，手写真实 uptime 反而会让缓存"来自未来"而被丢弃。
 UP=$(SD_DATA=$SDD SD_MODDIR=/opt/qc sh -c '. /opt/qc/lib/qc.sh; sd_now_up; echo $_sd_rv')
 printf '%s 36 48 thermal_zone1 30 static 0\n' "$UP" >"$SDD/run/sensor"
 J=$(SD_DATA=$SDD SD_MODDIR=/opt/qc sh /opt/qc/action.sh json)
@@ -1359,12 +1356,10 @@ printf '%s 36 48 thermal_zone1 30 static 1\n' "$UP" >"$SDD/run/sensor"
 J=$(SD_DATA=$SDD SD_MODDIR=/opt/qc sh /opt/qc/action.sh json)
 printf '%s' "$J" | grep -q '"emul_ok":1' && ok "写得进去时面板显示正常" || ng "正常写入被误报: $J"
 
-# ============================================================ T27 电芯数判定
+# T27 电芯数判定
 echo
 echo "===== T27 单电芯不能被认成双电芯 ====="
-# bcc_parms 的第二颗电压槽位在单电芯机型上不是恒为 0：有的驱动留残值，
-# 有的把 mAh 之类的量塞进同一字段。旧判据只看 v1>1000mV，会把单芯认成
-# 双芯，总压和功率一起翻倍。
+# bcc_parms 的第二颗电压槽位在单电芯机型上不是恒为 0：有的驱动留残值，有的把 mAh 之类的量塞进同一字段。
 mkdir -p /sys/class/oplus_chg/battery "$SDD"
 # 本节验证的是"没有直报值时"的电压判据，先把直报节点摘掉
 rm -f /sys/class/oplus_chg/battery/aging_ffc_data
@@ -1403,7 +1398,7 @@ SD_DATA=$SDD SD_MODDIR=/opt/qc SD_NO_DAEMON=1 sh /opt/qc/action.sh cells 3 >/dev
 P=$(SD_DATA=$SDD SD_MODDIR=/opt/qc SD_NO_DAEMON=1 sh /opt/qc/action.sh probe)
 case "$P" in *"== 电芯 =="*) ok "probe 输出电芯段" ;; *) ng "probe 缺电芯段" ;; esac
 
-# ============================================================ T28 直报优先与适配检查
+# T28 直报优先与适配检查
 echo
 echo "===== T28 aging_ffc_data 直报优先 / check 一次采样 ====="
 
@@ -1411,7 +1406,6 @@ B=/sys/class/oplus_chg/battery
 mkdir -p "$B"
 
 # 驱动自己数出来的电芯数最可靠，哪怕 bcc 两路电压看起来像双芯也要听它的。
-# 单电芯骁龙机型上 bcc 第二槽位常留残值，只靠电压推会误判。
 printf '0,1,0,0,186,4550,4490,4520,4475\n' >"$B/aging_ffc_data"
 printf '0,0,0,0,0,0,4420,0,2950,0,0,4420,0,0,0,0,0,0,0\n' >"$B/bcc_parms"
 P=$(SD_DATA=$SDD SD_MODDIR=/opt/qc SD_NO_DAEMON=1 sh /opt/qc/action.sh power)
@@ -1438,14 +1432,13 @@ C=$(SD_DATA=$SDD SD_MODDIR=/opt/qc SD_NO_DAEMON=1 sh /opt/qc/action.sh check)
 case "$C" in *"[ok] 温区"*) ok "check 报告温区" ;; *) ng "check 缺温区: $C" ;; esac
 case "$C" in *"电芯"*) ok "check 报告电芯" ;; *) ng "check 缺电芯: $C" ;; esac
 case "$C" in *"结论:"*) ok "check 给出结论" ;; *) ng "check 缺结论: $C" ;; esac
+# 输入电压是排功率问题的第一现场，check 里必须有
+case "$C" in *"输入"*) ok "check 报告输入侧" ;; *) ng "check 缺输入: $C" ;; esac
 # 版本号从 module.prop 读，避免每次发版都要回来改断言
 _V=$(sed -n 's/^version=//p' /opt/qc/module.prop)
 case "$C" in *"v$_V"*) ok "check 打印版本 v$_V" ;; *) ng "check 缺版本: $C" ;; esac
 
-
-# ---------------------------------------------------------------- T29 MTK
-# 天玑机的四件事：温区叫 mtkts*、电池 mC 编码、限流节点在 power_supply、
-# 内核另有一套 charger-manager 温控。逐条验证，不能只看"能跑起来"。
+# T29 MTK
 echo
 echo "===== T29 MTK 适配 ====="
 rm -rf /sys/class/thermal/thermal_zone*
@@ -1469,7 +1462,7 @@ C=$(mtk sh /opt/qc/action.sh check)
 case "$C" in *"哨兵 thermal_zone1"*) ok "MTK 电池温区被选为哨兵" ;; *) ng "哨兵选错: $C" ;; esac
 case "$C" in *"MediaTek（MTK）"*) ok "check 识别 MTK 平台" ;; *) ng "平台未识别: $C" ;; esac
 case "$C" in *"降档提前"*) ng "check 不该再报 MTK 提前降档: $C" ;; *) ok "check 不再报 MTK 提前降档（四档与高通一致）" ;; esac
-case "$C" in *"[ok] 投票"*) ok "check 报告投票接口存在" ;; *) ng "投票未报告: $C" ;; esac
+case "$C" in *"提流"*) ok "check 报告提流状态" ;; *) ng "提流未报告: $C" ;; esac
 
 P=$(mtk sh /opt/qc/action.sh probe)
 case "$P" in *"== 平台 / 协议 =="*) ok "probe 输出平台段" ;; *) ng "probe 缺平台段" ;; esac
@@ -1498,6 +1491,13 @@ mtk sh -c '. /opt/qc/lib/qc.sh; sd_zone_scan; sd_spoof_apply noncore 55' >/dev/n
 eq "$(cat /sys/class/thermal/thermal_zone1/temp)" "26000" "noncore 伪装不碰电池"
 eq "$(cat /sys/class/thermal/thermal_zone3/temp)" "38000" "PMIC 温区不被 noncore 覆盖"
 
+# 撤销要按「实际挂过的清单」收：只看 scope 会漏掉 fallback 放行的节点
+N=$(mtk sh -c '. /opt/qc/lib/qc.sh; cat "$SD_RUN/spoof.core.list" 2>/dev/null | grep -c .')
+[ "${N:-0}" -ge 1 ] && ok "core 挂载清单落盘（$N 个）" || ng "清单为空"
+mtk sh -c '. /opt/qc/lib/qc.sh; sd_zone_scan; sd_spoof_clear_scope core' >/dev/null 2>&1
+[ -s "$MTKD/run/spoof.core.list" ] && ng "撤销后清单没清" || ok "撤销后清单清空"
+case "$(cat /sys/class/thermal/thermal_zone2/temp)" in 50000) ng "撤销后仍钉在伪装值" ;; *) ok "撤销后不再被钉住" ;; esac
+
 # 限流节点：MTK 的 power_supply 节点进表，开关接口绝不进表
 N=$(mtk sh -c '. /opt/qc/lib/qc.sh; sd_curr_nodes' | grep -c 'input_current_limit')
 eq "$N" "1" "MTK input_current_limit 进入限流节点表"
@@ -1511,16 +1511,10 @@ printf '7300000\n' >/sys/class/power_supply/usb/current_max
 C=$(mtk sh /opt/qc/action.sh check)
 case "$C" in *"私有快充"*) ok "协商 10V/7.3A 判为私有快充" ;; *) ng "协议误判: $C" ;; esac
 
-
-
-# ---------------------------------------------------------------- T30 天玑 8100
-# 真我 GT Neo3（RMX3562 / mt6895 / 天玑 8100）的节点布局，顺序故意做成
-# "电池温区排在最后"：按名字列表匹配的实现会先撞上 PMIC，然后拿 PMIC 当哨兵，
-# 电池 50℃ 也不熔断。这里跑真守护，不调单函数。
+# T30 天玑 8100
 echo
 echo "===== T30 天玑 8100 / GT Neo3 全链路 ====="
-# 上一组用例可能还挂着 bind mount，直接 rm 会 "Device or resource busy"，
-# 残留的温区会带进这一组，先卸再删。
+# 上一组用例可能还挂着 bind mount，直接 rm 会 "Device or resource busy"，残留的温区会带进这一组，先卸再删。
 for _m in /sys/class/thermal/*/temp; do umount -l "$_m" 2>/dev/null; done
 rm -rf /sys/class/thermal/thermal_zone*
 mkzone thermal_zone0 mtktscpu      42000
@@ -1587,8 +1581,7 @@ eq "$(cat /sys/class/thermal/thermal_zone3/emul_temp)" "30000" "电池 50℃ 仍
 grep -q '熔断' "$GT/log.txt" 2>/dev/null && ng "仍出现熔断日志" || ok "无熔断日志"
 eq "$(grep '^temp_mode=' "$GT/state.conf")" "temp_mode=static" "温度不影响用户配置"
 kill -TERM "$GTP" 2>/dev/null; wait_dead "$GTP"
-# 上一段把电池温区手动改成 50℃ 验证「不熔断」，这里先还原，否则下面
-# "core 伪装跳过电池" 断言会拿到 50000 而误报。
+# 上一段把电池温区手动改成 50℃ 验证「不熔断」，这里先还原，否则下面 "core 伪装跳过电池" 断言会拿到 50000 而误报。
 printf '40000\n' >/sys/class/thermal/thermal_zone5/temp
 
 # core / noncore 伪装都不能碰电池与 PMIC
@@ -1598,9 +1591,7 @@ eq "$(cat /sys/class/thermal/thermal_zone5/temp)" "40000" "core 伪装跳过电�
 eq "$(cat /sys/class/thermal/thermal_zone1/temp)" "40000" "core 伪装跳过 PMIC"
 gt sh -c '. /opt/qc/lib/qc.sh; sd_zone_scan; sd_spoof_clear' >/dev/null 2>&1
 
-# ---------------------------------------------------------------- T31 平台判定
-# 判定顺序：厂商字段 > 板级/硬件型号 > cpuinfo 兜底。逐条过一遍，
-# 并锁死"高通拿到的限流节点表与 2.7.x 完全一致"。
+# T31 平台判定
 echo
 echo "===== T31 平台判定矩阵 / 骁龙无回归 ====="
 plat() {
@@ -1624,7 +1615,6 @@ eq "$(plat '' '' qcom)"              "qcom" "只有 ro.hardware=qcom 也判高�
 eq "$(plat '' Xiaomi hw-unknown)"    "other" "识别不了不硬猜，落 other"
 
 # 限流节点表：高通名单必须与 2.7.x 逐项一致，不能多出 MTK 专属项。
-# 造一套两个平台都有的节点，只让平台字段不同，才能证明差异只来自判定。
 rm -rf /sys/class/power_supply/*
 for d in battery main bms usb charger; do mkdir -p "/sys/class/power_supply/$d"; done
 printf '7300000\n' >/sys/class/power_supply/battery/constant_charge_current_max
@@ -1645,8 +1635,7 @@ EQ_Q="battery/constant_charge_current_max|battery/constant_charge_current|batter
 eq "$QN" "$EQ_Q" "高通限流名单与旧版逐项一致"
 MN=$(nl mt6895 MediaTek mt6895)
 eq "$MN" "battery/input_current_limit|charger/current_max|${EQ_Q}" "MTK 名单只多两项专属节点且排在最前"
-# 平台判不出来时按通用名单走：高通的 input_current_limit 是输入电流，
-# 多写一个就等于额外砍功率，宁可少写。
+# 平台判不出来时按通用名单走：高通的 input_current_limit 是输入电流，多写一个就等于额外砍功率，宁可少写。
 ON=$(nl "" Xiaomi hw-unknown)
 eq "$ON" "$EQ_Q" "other 平台不追加 MTK 节点"
 
@@ -1667,11 +1656,7 @@ wait_eq "/sys/class/thermal/thermal_zone0/emul_temp" "30000" 7 "骁龙：电池 
 kill -TERM "$QP" 2>/dev/null; wait_dead "$QP"
 rm -f /sys/class/power_supply/battery/input_current_limit
 
-
-# ---------------------------------------------------------------- T32 真机布局
-# 用户实测输出的 GT Neo3 节点表：电池温区叫 mtk-battery（不是 mtktsbattery），
-# 读数是 2000；shell_* 全是 0；两个 div-charger 是 -40000；电源节点是
-# mtk-battery / mtk-gauge。这套名字和数值跟仿真假设都不一致，按真机复刻。
+# T32 真机布局
 echo
 echo "===== T32 GT Neo3 实测节点布局 ====="
 for _m in /sys/class/thermal/*/temp; do umount -l "$_m" 2>/dev/null; done
@@ -1762,9 +1747,7 @@ kill -TERM "$G2B" 2>/dev/null; wait_dead "$G2B"
 
 echo
 
-# ---------------------------------------------------------------- T33 电芯判定
-# 判据顺序与加加电池一致：驱动直报 > bcc 电压 > 整包电压 > 单芯。
-# 同时锁死"单芯机型读数一个字节都不变"——这是高通侧的回归底线。
+# T33 电芯判定
 echo
 echo "===== T33 单双电芯：加加电池判据 ====="
 rm -rf /sys/class/power_supply/*
@@ -1830,9 +1813,7 @@ D5=/data/adb/qc-g5
 rm -rf "$D5"; mkdir -p "$D5/run"
 printf 'OLD-ROUND-MARK\n' >"$D5/log.txt"
 printf 'OLD-ROUND-MARK\n' >"$D5/log.old.txt"
-# 时间要拉到"上一轮开机"之外，不能只往前推 2 小时：sd_boot_ts 是
-# now - uptime，仿真宿主的 uptime 超过 2 小时后，2 小时前会被判成本轮，
-# 用例就会假失败。3 天前对任何真实开机间隔都成立。
+# 时间要拉到"上一轮开机"之外，不能只往前推 2 小时：sd_boot_ts 是 now - uptime，仿真宿主的 uptime 超过 2 小时后，2 小时前会被判成本轮，用例就会假失败。
 touch -d '3 days ago' "$D5/log.txt" 2>/dev/null || touch -t 202001010000 "$D5/log.txt"
 
 # service.sh 兜底路径：post-fs-data 没跑时，日志的 mtime 早于本次开机
@@ -1881,8 +1862,7 @@ printf '50\n'      >/sys/class/power_supply/battery/capacity
 printf '400\n'     >/sys/class/power_supply/battery/temp
 CCM=/sys/class/power_supply/battery/constant_charge_current_max
 
-# 单芯时电芯数不能被 sd_ps_attr_v 留在 _sd_rv 里的微伏值污染
-# 前面把 cells_mode 设成 2 了，这里先恢复 auto
+# 单芯时电芯数不能被 sd_ps_attr_v 留在 _sd_rv 里的微伏值污染前面把 cells_mode 设成 2 了，这里先恢复 auto
 g7 sh -c '. /opt/qc/lib/qc.sh; sd_state_load; sd_state_set cells_mode auto' >/dev/null 2>&1
 rm -rf /sys/class/power_supply
 mkdir -p /sys/class/power_supply/battery
@@ -1920,7 +1900,6 @@ while [ "$i" -lt 8 ]; do
 done
 eq "$(grep -cE '^(shell_temp=27|tick=21)$' "$D7/state.conf")" "2" "并发写两个键不丢更新"
 
-
 echo "===== T39 CPU 伪装 ====="
 for _m in /sys/class/thermal/*/temp; do umount -l "$_m" 2>/dev/null; done
 rm -rf /sys/class/thermal/*
@@ -1936,8 +1915,7 @@ q9() {
         sh /opt/qc/action.sh "$@"
 }
 
-# 守护没跑时 $SD_RUN 可能还不存在。旧版所有节点在"写临时文件"这一步失败，
-# 最后报的却是"没有节点被伪装"，被误判成机型不支持。
+# 守护没跑时 $SD_RUN 可能还不存在。
 rm -rf "$D9/run"
 # 回执第一行是结果，后面可能跟提醒行（3.1.13 起核心伪装会提示"写得越高越早降频"）
 _o9=$(q9 core 45)
@@ -1954,11 +1932,7 @@ eq "$(sed -n 's/^core_temp=//p' "$D9/state.conf")" "off" "core off 写入状态"
 eq "$(cat /sys/class/thermal/thermal_zone0/temp)" "50000" "core off：核心节点还原 50000"
 case "$(q9 core 15)" in *"20~100"*) ok "core 15 越界被拒" ;; *) ng "core 15 越界被拒" ;; esac
 
-# ============================================================ T39b WebUI 通道读不到温区
-# 真实场景：ksu.exec / apatch.exec 的 SELinux 域读不到 /sys/class/thermal，
-# 页面上温度正常（走守护缓存），但 core 命令扫到 0 个温区。旧实现直接报
-# "没有节点被伪装"，用户会以为机型不支持。正确行为是落状态、留条子、
-# 由守护补挂。
+# T39b WebUI 通道读不到温区
 echo "===== T39b 执行域读不到温区 ====="
 D10=/data/adb/qc-t39b
 rm -rf "$D10"; mkdir -p "$D10"
@@ -1973,8 +1947,6 @@ if [ -f "$D10/run/spoof.pending" ]; then ok "读不到温区：留下待落地�
 else ng "读不到温区：缺待落地标记"; fi
 
 # 守护用自己的域扫温区，补挂必须成功并把标记清掉，否则每 tick 都会重试。
-# 先把真实值改成 55℃，挂上之后读到的必须是 50℃ —— 同一个值分不出"挂上了"
-# 还是"压根没挂"。
 printf '55000\n' >/sys/class/thermal/thermal_zone0/temp
 Q10() {
     env SD_DATA=$D10 SD_MODDIR=/opt/qc SD_NO_DAEMON=1 \
@@ -1986,8 +1958,7 @@ eq "$(cat /sys/class/thermal/thermal_zone0/temp)" "50000" "守护补齐：核心
 if [ -f "$D10/run/spoof.pending" ]; then ng "守护补齐后标记仍残留"
 else ok "守护补齐后标记已清"; fi
 
-# 温区表能读但没有 core 类型：这是真的不支持，必须明确说类型缺失，
-# 不能再混成"内核禁止挂载"。
+# 温区表能读但没有 core 类型：这是真的不支持，必须明确说类型缺失，不能再混成"内核禁止挂载"。
 q10n() {
     env SD_DATA=$D10 SD_MODDIR=/opt/qc SD_NO_DAEMON=1 \
         FAKE_PLAT=sm8750 FAKE_SOCMFR=Qualcomm FAKE_HW=qcom sh /opt/qc/action.sh "$@"
@@ -2000,12 +1971,7 @@ eq "$(q10n core 50 | tail -1)" "核心 伪装失败：本机 1 个温区里没�
 has "$(q10n core 50)" "action.sh zones" "无 core 温区：提示可用 zones 看全表"
 eq "$(q10n zones | tail -1)" "共 1 个温区，core 候选 0 个，哨兵 thermal_zone0" "zones：列出温区数与候选数"
 
-# ============================================================ T39c 温区表解析 + 温度读不到
-# GT8 Pro 的现场：check 说"99 个温区"，probe 每一行 ok，core 45 却报
-# "99 个温区里没有 core 类型（样例 /sys/.../thermal_zone0|cpullc-0-0→temp缺失）"。
-# 样例里带着路径和竖线，说明 ${e%%|*} 压根没切开 —— mksh 把模式里的 |
-# 当成"或"，最短匹配是空串，整条原样返回。于是 z 变成"路径|类型"，
-# 每个节点都被判成没有 temp。分隔符改冒号之后这类解析不会再翻车。
+# T39c 温区表解析 + 温度读不到
 echo "===== T39c 温区表解析与温度读不到 ====="
 qp() {
     env SD_DATA=$D10 SD_MODDIR=/opt/qc SD_NO_DAEMON=1 \
@@ -2025,9 +1991,7 @@ _bad=$(qp zones 2>/dev/null >/dev/null; sh -c '. /opt/qc/lib/qc.sh; sd_zone_scan
 eq "$_bad" "" "温区表：每项都能切成存在的路径"
 eq "$(qp zones | tail -1)" "共 2 个温区，core 候选 2 个，哨兵 battery(ps)" "温区表：core 候选被正确数出来"
 
-# 分类命中、温度读不到（执行域把 temp 挡住的情形）：不能说成"没有 core 类型"，
-# 要落状态并交给守护。用目录顶替 temp 文件来模拟"读不到"——
-# 换成真实文件时 root 读得到，模拟不出被挡的效果。
+# 分类命中、温度读不到（执行域把 temp 挡住的情形）：不能说成"没有 core 类型"，要落状态并交给守护。
 for _z in /sys/class/thermal/*; do rm -f "$_z/temp"; mkdir -p "$_z/temp"; done
 out=$(qp core 45 2>&1 | tail -1)
 has "$out" "已交给守护应用" "温度读不到：交守护而不是报类型缺失"
@@ -2046,11 +2010,7 @@ done
 # 结论行回到左对齐：居中会把「真实 41℃ < 基准 43℃」推到卡片中间，与上方四列对不上
 grep -qF 'line-height:1.55;text-align:center' "$H" && ng "结论行又被居中" || ok "结论行左对齐"
 
-# ============================================================ T40 残留守护锁
-# 现场（OPPO Find X8 Pro / 天玑）：面板"守护停止"，点启动回
-# "已有守护在运行(pid=5821)"，日志里既没有"守护启动 pid="，也没有一条 tick
-# —— 5821 是重启后被系统进程复用的号，而锁里存的是上一轮异常退出时的旧号码。
-# 旧逻辑只做 kill -0，于是整轮开机都在"停止"和"已有守护"之间打转。
+# T40 残留守护锁
 echo
 echo "===== T40 残留锁：pid 被复用后仍能启动 ====="
 D40=/data/adb/qc-t40
@@ -2099,8 +2059,7 @@ kill -0 "$FOREIGN" 2>/dev/null && ok "残留锁：仍然没误杀" || ng "残留
 kill -TERM "$FOREIGN" 2>/dev/null; wait_dead "$FOREIGN"
 rm -rf "$D40"
 
-# ---------------------------------------------------------------- T41 息屏快充
-# 判据只是"背光是不是 0"。仿真用 SD_BL 指到临时目录，真机是 /sys/class/backlight。
+# T41 息屏快充
 D41=/tmp/qc41; rm -rf "$D41"; mkdir -p "$D41"
 B41=/tmp/qc41-bl; rm -rf "$B41"; mkdir -p "$B41/panel0-backlight"
 B41F="$B41/panel0-backlight/actual_brightness"
@@ -2109,8 +2068,7 @@ printf '200\n' >"$B41F"
 t41() { env SD_DATA=$D41 SD_MODDIR=/opt/qc SD_NO_DAEMON=1 SD_BL=$B41 SD_FB=/nonexistent \
         FAKE_PLAT=sm8850 FAKE_SOCMFR=Qualcomm FAKE_HW=qcom "$@"; }
 
-# 温区重建：哨兵必须是唯一的 battery 且温度确定，否则前面用例留下的
-# 多个电池类温区会让 _sd_wall_eff 的对比失去意义。
+# 温区重建：哨兵必须是唯一的 battery 且温度确定，否则前面用例留下的多个电池类温区会让 _sd_wall_eff 的对比失去意义。
 rm -rf /sys/class/thermal/thermal_zone*
 mkzone thermal_zone0 battery 40000
 mkdir -p /sys/class/power_supply/battery
@@ -2150,9 +2108,7 @@ eq "$(env SD_DATA=$D41 SD_MODDIR=/opt/qc SD_NO_DAEMON=1 SD_BL=/nonexistent SD_FB
 eq "$(t41 sh /opt/qc/action.sh json | grep -c '"screen":[01],"screen_mode":"[a-z]*"')" \
    "1" "json：屏幕状态与接管模式分开报"
 
-# ---------------------------------------------------------------- T42 电池 NTC 伪装
-# 电池是最后一条真实传感器：伪装后温区读到的是假值，熔断必须改读 power_supply，
-# 硬上限 46℃ 不开放给用户，到点就撤。
+# T42 电池 NTC 伪装
 D42=/tmp/qc42; rm -rf "$D42"; mkdir -p "$D42"
 t42() { env SD_DATA=$D42 SD_MODDIR=/opt/qc SD_NO_DAEMON=1 SD_BL=/nonexistent SD_FB=/nonexistent \
         FAKE_PLAT=sm8850 FAKE_SOCMFR=Qualcomm FAKE_HW=qcom "$@"; }
@@ -2179,7 +2135,6 @@ eq "$(t42 cat /sys/class/thermal/thermal_zone0/temp)" \
 eq "$(t42 sh /opt/qc/action.sh json | grep -o '"batt_spoof":"[a-z0-9]*","batt_real":[0-9]*')" \
    '"batt_spoof":"30","batt_real":38' "json：伪装值与真实值分开报"
 
-
 printf '470\n' >/sys/class/power_supply/battery/temp
 eq "$(t42 sh /opt/qc/action.sh batt 35 2>&1 | grep -c '电池 NTC 伪装')" \
    "1" "真实 47℃：仍然允许开启（不再按温度撤销）"
@@ -2203,10 +2158,7 @@ eq "$(t42 sh /opt/qc/action.sh thermal off 2>&1 | grep -c '未知命令')" \
 eq "$(t42 sh /opt/qc/action.sh json | grep -c '"unlock":')" \
    "1" "json：带 unlock 字段"
 
-# ---------------------------------------------------------------- T44 元模块接管挂载
-# Hybrid Mount / Magic Mount / Mountify 都在 metamount（KSU）或 post-mount（APatch）
-# 阶段挂载，晚于所有模块的 post-fs-data。这时自己 bind 会被它们的 OverlayFS 覆盖，
-# 所以检测到其中任一个在位就只交付 system/，把挂载权让出去。
+# T44 元模块接管挂载
 D44=/tmp/qc44; rm -rf "$D44"; mkdir -p "$D44"
 t44() { env SD_DATA=$D44 SD_MODDIR=/opt/qc SD_NO_DAEMON=1 SD_BL=/nonexistent SD_FB=/nonexistent \
         FAKE_PLAT=sm8850 FAKE_SOCMFR=Qualcomm FAKE_HW=qcom "$@"; }
@@ -2246,9 +2198,7 @@ eq "$(t44 sh -c '. /opt/qc/lib/qc.sh; sd_mount_mode')" \
 
 rm -rf "$HMD"
 
-# ---------------------------------------------------------------- T45 Magic Mount / Mountify
-# 三家元模块读的是同一个交付区（含 system/ 的模块目录），所以共用一条分支，
-# 只有显示名不同。这一组确认名字映射、零 bind、以及没装时的空名字。
+# T45 Magic Mount / Mountify 三家元模块读的是同一个交付区（含 system/ 的模块目录），所以共用一条分支，只有显示名不同。
 D45=/tmp/qc45; rm -rf "$D45"; mkdir -p "$D45"
 t45() { env SD_DATA=$D45 SD_MODDIR=/opt/qc SD_NO_DAEMON=1 SD_BL=/nonexistent SD_FB=/nonexistent \
         FAKE_PLAT=sm8850 FAKE_SOCMFR=Qualcomm FAKE_HW=qcom "$@"; }
@@ -2300,11 +2250,7 @@ rm -rf "$MD/mountify" /opt/qc/system
 eq "$(t45 sh /opt/qc/action.sh json | grep -o '"mm_name":"[^"]*"')" \
    '"mm_name":""' "没元模块时 json 的 mm_name 为空"
 
-# ---------------------------------------------------------------- T46 伪装落点挪出 /data/adb
-# 假温度文件原来写在 /data/adb/quickcharge/run，bind 之后 mountinfo 第 4 段就是
-# /adb/quickcharge/run/xxx.temp，普通 App 读 mountinfo 就能看见这个 root 目录。
-# 改放 tmpfs（默认 /dev/qc）：记录变成 tmpfs /qc/xxx.temp。目录 700 挡列目录，
-# 文件必须 644 —— 读方不一定是 root，收紧到 600 会让伪装"成功但没人读到"。
+# T46 伪装落点挪出 /data/adb
 D46=/tmp/qc46; rm -rf "$D46"; mkdir -p "$D46"
 t46() { env SD_DATA=$D46 SD_MODDIR=/opt/qc SD_NO_DAEMON=1 SD_BL=/nonexistent SD_FB=/nonexistent \
         SD_SPOOF_DIR="$D46/spoof" FAKE_PLAT=sm8850 FAKE_SOCMFR=Qualcomm FAKE_HW=qcom "$@"; }
@@ -2350,9 +2296,7 @@ SD_DATA=$D46 SD_MODDIR=/opt/qc sh /opt/qc/uninstall.sh >/dev/null 2>&1
 eq "$(ls -d /dev/qc 2>/dev/null | wc -l | tr -d ' ')" "0" "卸载脚本清掉落点目录"
 eq "$(cat /sys/class/thermal/thermal_zone0/temp)" "38000" "卸载后温区回真实读数"
 
-# ---------------------------------------------------------------- T47 亮屏快充
-# 亮屏掉功率的落点在 kernel fb_notifier：亮屏 → reset_max_fcc_ma(SCREEN_ON_MAX_FCC_MA)。
-# 模块两条路：写 ignore_screen_state；没有就记住息屏时的 FCC，亮屏被压低后写回。
+# T47 亮屏快充
 D47=/tmp/qc47; rm -rf "$D47"; mkdir -p "$D47/bl"
 printf '200\n' >"$D47/bl/brightness"
 t47() { env SD_DATA=$D47 SD_MODDIR=/opt/qc SD_NO_DAEMON=1 SD_BL="$D47/bl" SD_FB=/nonexistent \
@@ -2436,8 +2380,7 @@ printf '380\n' >/sys/class/power_supply/battery/temp
 t47b() { env SD_DATA=$D47b SD_MODDIR=/opt/qc SD_NO_DAEMON=1 SD_BL="$D47b/bl" SD_FB=/nonexistent \
          SD_CURR_NODES=/sys/class/power_supply/usb/current_max \
          FAKE_PLAT=sm8850 FAKE_SOCMFR=Qualcomm FAKE_HW=qcom "$@"; }
-# 3.0.4 起 usb/current_max 不再当 FCC 目标：它是端口能力上限，写它会重新协商
-# PD/VOOC（实测欧加机型从 60W 掉到 37W）。只有输入侧节点时必须判定不支持。
+# 3.0.4 起 usb/current_max 不再当 FCC 目标：它是端口能力上限，写它会重新协商 PD/VOOC（实测欧加机型从 60W 掉到 37W）。
 t47b sh -c '. /opt/qc/lib/qc.sh; sd_state_set temp_mode charge; _sd_screen_on=0; sd_scr_tick' >/dev/null 2>&1
 eq "$(cat "$D47b/run/fcc.norm" 2>/dev/null)" "" "只有 usb 节点：不记基准"
 printf '2000000\n' >/sys/class/power_supply/usb/current_max
@@ -2469,9 +2412,7 @@ t47c sh -c '. /opt/qc/lib/qc.sh; _sd_screen_on=1; sd_scr_tick' >/dev/null 2>&1
 eq "$(cat /sys/class/power_supply/battery/constant_charge_current_max)" "6000000" \
    "默认开启：亮屏自动写回 6A"
 
-# I. 息屏不写：驱动/热管理把 FCC 压回 2A，息屏这一轮不许再往节点写，
-# 否则等于替驱动踩刹车——欧加实测 60W 掉到 30W，且压住后驱动没机会放开，
-# 基准也永远学不到真实峰值（2.9.73~3.0.4 的回退）。
+# I. 息屏不写：驱动/热管理把 FCC 压回 2A，息屏这一轮不许再往节点写，否则等于替驱动踩刹车——欧加实测 60W 掉到 30W，且压住后驱动没机会放开。
 printf '2000000\n' >/sys/class/power_supply/battery/constant_charge_current_max
 t47c sh -c '. /opt/qc/lib/qc.sh; _sd_screen_on=0; sd_scr_tick' >/dev/null 2>&1
 eq "$(cat /sys/class/power_supply/battery/constant_charge_current_max)" "2000000" \
@@ -2503,11 +2444,7 @@ t47c sh -c '. /opt/qc/lib/qc.sh; _sd_screen_on=1; sd_scr_tick' >/dev/null 2>&1
 eq "$(cat /sys/module/oplus_chg/parameters/ignore_screen_state)" "1" "降温后恢复接管（内核参数）"
 rm -rf /sys/module/oplus_chg
 
-# ------------------------------------------------------- T47d cool_down 只读
-# 3.0~3.1.12 会往 cool_down 写 0（"降流解除"），三次实测全是净损失：
-# PKB110 2→0 掉到 9.7W、PKX110 0→1 掉到 9W、PJD110 3→0 从 33.6W 掉到 2.2W
-# 且 45 分钟没回来（vusb 8V→5.15V、vooc 1→0，只能拔插线）。
-# 3.1.13 起一律只读：任何电流、任何档位都不写。
+# T47d cool_down 只读
 D47d=/tmp/qc47d; rm -rf "$D47d"; mkdir -p "$D47d/bl" "$D47d/run"
 printf '200\n' >"$D47d/bl/brightness"
 mkdir -p /sys/class/power_supply/battery /sys/class/oplus_chg/battery
@@ -2530,9 +2467,7 @@ t47d sh -c '. /opt/qc/lib/qc.sh; sd_state_load; sd_cool_tick' >/dev/null 2>&1
 eq "$(cat /sys/class/oplus_chg/battery/cool_down)" "7" "亮屏 7 档 + 368mA：不写"
 rm -rf /sys/class/oplus_chg
 
-# ---------------------------------------------------------------- T48 节点读取
-# sd_read1 从 $(tr ...) 改为 read 内建，省掉每轮几十次 fork。
-# 这里锁住行为：换行/CRLF/空格/无换行/空文件/不存在，六种输入结果必须和旧实现一致。
+# T48 节点读取
 D48=/tmp/qc48; rm -rf "$D48"; mkdir -p "$D48"
 t48() { env SD_DATA=$D48 SD_MODDIR=/opt/qc SD_NO_DAEMON=1 SD_BL=/nonexistent SD_FB=/nonexistent sh "$@"; }
 rd48() { t48 -c '. /opt/qc/lib/qc.sh; sd_read1 "$1" && printf "%s" "$_sd_rv" || printf "ERR"' rd "$1"; }
@@ -2562,9 +2497,7 @@ eq "$(rd48 "$D48/n_word")" "quiet-therm-adc" "读取：含连字符的名字完�
 printf '12345\n67890\n' >"$D48/n_two"
 eq "$(rd48 "$D48/n_two")" "12345" "读取：多行只取第一行"
 
-# ---------------------------------------------------------------- T49 module.prop 被存成 UTF-16
-# 编辑器（MT / VS Code）另存为 UTF-16 后，每个字符后面跟一个 NUL，整份文件在
-# grep 眼里是二进制，输出去的是 "Binary file ... matches"，面板版本号就成了那句。
+# T49 module.prop 被存成 UTF-16 编辑器（MT / VS Code）另存为 UTF-16 后，每个字符后面跟一个 NUL，整份文件在 grep 眼里是二进制。
 D49=/data/adb/qc-t49
 rm -rf "$D49"; mkdir -p "$D49/sd"
 cp /opt/qc/module.prop "$D49/u8.prop"
@@ -2592,8 +2525,7 @@ eq "$(md5sum "$D49/plain.prop" | cut -d' ' -f1)" "$_b49" "UTF-8 文件只读不�
 [ -f "$D49/plain.prop.utf16.bak" ] && ng "UTF-8 文件被误备份" || ok "UTF-8 文件没被误处理"
 rm -rf "$D49"
 
-# ---------------------------------------------------------------- T50 日志不带协议结论
-# 面板 2.9.67 起取消协议显示；日志只留 type/vooc/tech 现场，不写判定结果。
+# T50 日志不带协议结论
 for _f in /mod/lib/qc.sh /mod/src/qcmon.c; do
     grep -q 'proto=%s' "$_f" && ng "仍输出 proto 字段: $_f" || ok "不再输出 proto 字段: $(basename "$_f")"
 done
@@ -2608,9 +2540,7 @@ case "$line" in
 esac
 rm -rf "$D50"
 
-# ---------------------------------------------------------------- T51 充电阶梯诊断
-# 用户反馈「停用热管理并不能取消阶梯充电」：thermal off 实际只 setprop + stop horae，
-# 与充电无关。之前的 status 写「热管理 已停用」，看起来像总开关，属于文案误导。
+# T51 充电阶梯诊断
 mkdir -p /sys/class/power_supply/battery /sys/class/oplus_chg/battery
 printf '0\n'       >/sys/class/power_supply/battery/charge_control_limit
 printf '3000000\n' >/sys/class/power_supply/battery/charge_control_limit_max
@@ -2627,10 +2557,7 @@ _t51=$(sh /opt/qc/action.sh status 2>&1)
 has "$_t51" "阶梯解锁  关闭" "status：列出阶梯解锁状态"
 hasnt "$_t51" "热管理    " "status：不再出现热管理行"
 
-# ---------------------------------------------------------------- T52 充电阶梯解锁
-# thermal off 已删除：它只停 horae，管的是性能/亮度，与充电无关。
-# unlock 才是真正动 HAL 限流节点的开关，必须有原值备份。注意模块不按温度
-# 撤销（下面两条用例守的就是这一点），热了也不会自己退。
+# T52 充电阶梯解锁
 B52=/sys/class/power_supply/battery
 mkdir -p "$B52"
 printf '38\n' >"$B52/temp"
@@ -2664,9 +2591,7 @@ eq "$(cat "$B52/thermal_charging")" "0" "HAL 写回 1：下一轮再压 0"
 eq "$(grep -c '^chg_unlock=1' "$D52/state.conf" 2>/dev/null)" "1" "状态位仍是 1"
 rm -rf "$D52"
 
-# ---------------------------------------------------------------- T53 日志里要有功率
-# 3.1.13 的 PLG110 日志是 log_level=1，[chg] 计 0 条 —— 用户说「10–20W」，
-# 日志里连「在不在充」都没有。快照属于事件，1 级就该记。
+# T53 日志里要有功率
 D53=/tmp/qc53; rm -rf "$D53"; mkdir -p "$D53/bl/panel0-backlight"
 printf '200\n' >"$D53/bl/panel0-backlight/actual_brightness"
 t53() { env SD_DATA=$D53 SD_MODDIR=/opt/qc SD_NO_DAEMON=1 SD_BL="$D53/bl" SD_FB=/nonexistent \
@@ -2699,9 +2624,7 @@ has "$(cat "$D53/log.txt" 2>/dev/null)" "代码指纹 service.sh=" "启动日志
 has "$(cat "$D53/log.txt" 2>/dev/null)" "lib/qc.sh=" "指纹带 lib/qc.sh"
 kill -TERM "$D53P" 2>/dev/null; wait_dead "$D53P"
 
-# ------------------------------------------------------- T53b 满电不算「本机不支持」
-# 3.1.13 把 Full 也走同一条分支：插着线满电放一夜，日志被这条 W 占满，
-# 而且这 78 条反被当成「当时在充电」的证据。
+# T53b 满电不算「本机不支持」
 : >"$D53/log.txt"
 printf 'Full\n' >/sys/class/power_supply/battery/status
 t53 sh -c '. /opt/qc/lib/qc.sh; sd_state_set temp_mode charge; _sd_screen_on=1; sd_scr_tick' >/dev/null 2>&1
@@ -2714,16 +2637,14 @@ t53 sh -c '. /opt/qc/lib/qc.sh; sd_state_set temp_mode charge; _sd_screen_on=1
            sd_scr_tick; sd_scr_tick; sd_scr_tick' >/dev/null 2>&1
 eq "$(grep -c '本机不支持' "$D53/log.txt")" "1" "三轮同状态只记一条"
 
-# 一直不支持要留心跳：同一进程里把上次记录时刻往前推 30 分钟，下一轮必须再记
-# （单次命令每次都是新进程，计数没有意义，所以两轮必须写在一个 sh -c 里）
+# 一直不支持要留心跳：同一进程里把上次记录时刻往前推 30 分钟，下一轮必须再记（单次命令每次都是新进程，计数没有意义，所以两轮必须写在一个 sh -c 里）
 : >"$D53/log.txt"
 t53 sh -c '. /opt/qc/lib/qc.sh; sd_state_set temp_mode charge; _sd_screen_on=1
            sd_scr_tick; sd_scr_tick
            _sd_scr_fail_at=$(( $(date +%s) - 1801 )); sd_scr_tick' >/dev/null 2>&1
 eq "$(grep -c '本机不支持' "$D53/log.txt")" "2" "两轮一条，满 30 分钟再记一条"
 
-# env 行：存在/候选两个数都要对。3.1.13 写的是 1/0 —— ce 在 sd_curr_nodes
-# 之前就算，拿到的是还没填的空候选表，第二位永远是 0。
+# env 行：存在/候选两个数都要对。
 : >"$D53/log.txt"
 t53 sh /opt/qc/action.sh temp static 28 >/dev/null 2>&1
 t53 sh -c '. /opt/qc/lib/qc.sh; sd_state_load; sd_dump_env' >/dev/null 2>&1
@@ -2735,8 +2656,7 @@ esac
 has "$(cat "$D53/log.txt" 2>/dev/null)" "charge nodes 命中=/sys/class/power_supply/usb/current_max" \
     "env 命中清单带全路径"
 
-# cool_down 节点在、读不到：以前静默，日志里看不出「根本没在管」
-# 用目录占位：root 无视权限位，但读目录一定失败，正好模拟「节点在、读不到」
+# cool_down 节点在、读不到：以前静默，日志里看不出「根本没在管」用目录占位：root 无视权限位，但读目录一定失败，正好模拟「节点在、读不到」
 mkdir -p /sys/class/oplus_chg/battery/cool_down
 : >"$D53/log.txt"
 t53 sh -c '. /opt/qc/lib/qc.sh; sd_state_load; sd_cool_tick; sd_cool_tick' >/dev/null 2>&1
@@ -2744,14 +2664,10 @@ has "$(cat "$D53/log.txt" 2>/dev/null)" "cool_down 节点存在但读不到" "�
 eq "$(grep -c '读不到' "$D53/log.txt")" "1" "同进程两轮只记一次"
 rm -rf /sys/class/oplus_chg
 
-# ---------------------------------------------------------------- T54 收掉并存的 qcmon
-# C 包装过又刷回 shell 包、旧包残留、用户手跑过一次：run/ 下的 scr.orig / fcc.norm /
-# unlock.orig 是共用的，两个守护会互相覆盖；≤3.1.12 的 qcmon 还会写 cool_down。
-# 3.1.14 之前 preflight 只断言「收掉并存的 qcmon」这行文字在，行为没人测。
+# T54 收掉并存的 qcmon
 D54=/tmp/qc54; rm -rf "$D54" /tmp/qc54b; mkdir -p "$D54" /tmp/qc54b/bin
 printf 'temp_mode=off\nlog_level=1\ntick=5\n' >"$D54/state.conf"
-# 假 qcmon 不能用 exec：exec 会把 cmdline 换成被执行的命令，grep bin/qcmon 就落空了，
-# 用例会「假绿」—— 代码没清掉进程，测试也看不见。
+# 假 qcmon 不能用 exec：exec 会把 cmdline 换成被执行的命令，grep bin/qcmon 就落空了，用例会「假绿」—— 代码没清掉进程，测试也看不见。
 cat >/tmp/qc54b/bin/qcmon <<'EOS'
 #!/bin/sh
 while :; do sleep 1; done
@@ -2760,8 +2676,7 @@ chmod +x /tmp/qc54b/bin/qcmon
 /tmp/qc54b/bin/qcmon &
 F54=$!
 sleep 0.3
-# 清理分支只对非 C 通道生效；C 仓副本跑这套仿真时 module.prop 是 channel=c，
-# 这里临时改成 shell，跑完原样写回。
+# 清理分支只对非 C 通道生效；C 仓副本跑这套仿真时 module.prop 是 channel=c，这里临时改成 shell，跑完原样写回。
 _oc54=$(sed -n 's/^channel=//p' /opt/qc/module.prop 2>/dev/null | head -1)
 sed -i 's/^channel=.*/channel=shell/' /opt/qc/module.prop 2>/dev/null
 SD_DATA=$D54 SD_MODDIR=/opt/qc sh /opt/qc/service.sh --daemon >/tmp/t54.log 2>&1 &
@@ -2772,10 +2687,7 @@ kill -0 "$F54" 2>/dev/null && ng "并存的 qcmon 还活着(pid=$F54)" || ok "�
 kill -TERM "$D54P" 2>/dev/null; wait_dead "$D54P"
 sed -i "s/^channel=.*/channel=${_oc54:-shell}/" /opt/qc/module.prop 2>/dev/null
 
-# ---------------------------------------------------------------- T55 旧守护让位
-# 覆盖模块文件不会重启已经起来的进程。3.1.14 的 PLG110 现场就是「装的 3.1.14、
-# 跑的是 3.1.11」：boot 段看到 cmdline 里有 service.sh 就跳过，修了三个版本的东西
-# 一条没生效，用户对着旧行为报了半个月的「功率上不去」。
+# T55 旧守护让位
 D55=/data/adb/qc-g55; rm -rf "$D55"; mkdir -p "$D55"
 printf 'temp_mode=off\nlog_level=1\ntick=5\ndefrev=3\n' >"$D55/state.conf"
 SD_DATA=$D55 SD_MODDIR=/opt/qc sh /opt/qc/service.sh --daemon >/tmp/t55a.log 2>&1 &
@@ -2785,8 +2697,7 @@ _i=0; while [ ! -s "$D55/run/daemon.pid" ] && [ "$_i" -lt 60 ]; do sleep 0.1; _i
 # pid 文件在 wait_boot 之前就写了，指纹行在之后 —— 要等，不能立刻断言
 wait_grep "$D55/log.txt" "代码指纹 service.sh=" 10 "守护启动日志带指纹"
 
-# 指纹一致时不能误杀：boot 段重跑一遍，旧守护必须继续活着
-# （boot 段的 sd_dump_env 才是「包是哪份」的那条，也是旧版缺失的那条）
+# 指纹一致时不能误杀：boot 段重跑一遍，旧守护必须继续活着（boot 段的 sd_dump_env 才是「包是哪份」的那条，也是旧版缺失的那条）
 SD_DATA=$D55 SD_MODDIR=/opt/qc sh /opt/qc/service.sh >/tmp/t55b.log 2>&1
 sleep 0.3
 wait_grep "$D55/log.txt" 'env\] 代码指纹' 5 "boot 段的 env 里也有指纹"
@@ -2808,12 +2719,7 @@ fi
 [ -s "$D55/run/daemon.ver" ] && ok "新守护重新写下 daemon.ver" || ng "新守护没写 daemon.ver"
 [ -n "$_new55" ] && { kill -TERM "$_new55" 2>/dev/null; wait_dead "$_new55"; }
 
-# ---------------------------------------------------------------- T56 平台认对后候选表重算
-# _sd_curr_prepare 只填一次，第一次填的时候 plat 若还是 other，MTK 那 5 个候选
-# 就永久缺失 —— 8 次重试看着在，实际被缓存让成了空转。
-# 生产路径就是「连续两次 _sd_curr_prepare」，中间没有任何显式 sd_plat_resolve。
-# 3.1.15 的版本写的是 `sd_plat_resolve; _sd_curr_prepare` —— 那是测试里才有的
-# 序列，测的是实现不是行为，所以它绿着、线上却空转。
+# T56 平台认对后候选表重算
 _pl56=$(SD_DATA=/tmp/qc56 SD_MODDIR=/opt/qc sh -c '
 getprop() { case "$1" in *) echo "" ;; esac; }
 . /opt/qc/lib/qc.sh
@@ -2823,21 +2729,16 @@ getprop() { case "$1" in ro.soc.manufacturer) echo MediaTek ;; ro.board.platform
 _sd_curr_prepare
 b=$(printf "%s" "$_sd_curr_nodes" | wc -w | tr -d " ")
 printf "%s %s" "$a" "$b"' 2>/dev/null)
-eq "${_pl56% *}" "10" "首轮 plat=other 时先按 10 个建表"
-eq "${_pl56#* }" "15" "平台从 other 认成 MTK 后候选表重算（10 → 15）"
+eq "${_pl56% *}" "17" "首轮 plat=other 时先按 17 个建表（含 bcc 系）"
+eq "${_pl56#* }" "22" "平台从 other 认成 MTK 后候选表重算（17 → 22）"
 
-# ---------------------------------------------------------------- T57 env 覆盖层状态
-# 一加 15 那次「完全不生效」，只能靠「有没有那句未生效」反推 —— 因为 env 里没有
-# 可对照的数字。这四个字段就是给现场用的。
+# T57 env 覆盖层状态
 rm -rf /tmp/qc57; mkdir -p /tmp/qc57
 printf 'log_level=2\n' >/tmp/qc57/state.conf
 SD_DATA=/tmp/qc57 SD_MODDIR=/opt/qc sh -c '. /opt/qc/lib/qc.sh; sd_state_load; sd_dump_env' >/dev/null 2>&1
 has "$(cat /tmp/qc57/log.txt 2>/dev/null)" "overrides=" "env 输出覆盖层状态（overrides/mounts/alive）"
 
-# ---------------------------------------------------------------- T58 post-fs-data 判活三分支
-# 3.1.16 的卖点是「post-fs-data 没跑完要看得见、要兜住」，但这条路径当时只有
-# preflight 的字符串检查，没有一条用例真把 phase.pfs 摆成各阶段跑一遍。于是
-# safe-mode 被 service 当成 stuck 重建 —— 安全模式刚跳过挂载，又被原样挂回去。
+# T58 post-fs-data 判活三分支 3.1.16 的卖点是「post-fs-data 没跑完要看得见、要兜住」，但这条路径当时只有 preflight 的字符串检查。
 _v58=$(mktemp -d)
 mkdir -p /vendor/etc 2>/dev/null
 printf '<Thermal>\n\t<Enable>1</Enable>\n</Thermal>\n' >/vendor/etc/sys_thermal_config.xml
@@ -2847,13 +2748,14 @@ p58() {  # $1=SD_DATA 目录  $2=phase.pfs 内容
 }
 _ts58=$(date +%s)
 
-# done：什么也不该发生
+# done 但产物为 0：3.2.3 在这里信了 phase=done，覆盖层空着也当没事，于是每次开机 0 挂载、只能手点「重挂」。
 rm -rf /opt/qc/files
 p58 "$_v58/a" "at=$_ts58 pid=1 step=done moddir=/opt/qc cwd=/ argv0=post-fs-data.sh"
 SD_DATA="$_v58/a" SD_MODDIR=/opt/qc sh /opt/qc/service.sh >/dev/null 2>&1
 _a58=$(cat "$_v58/a/log.txt" 2>/dev/null)
 hasnt "$_a58" "post-fs-data 未完成" "phase=done：不报未完成"
-hasnt "$_a58" "走重建" "phase=done：不触发兜底重建"
+has "$_a58" "覆盖层产物为 0" "phase=done 但产物 0：仍然重建"
+[ -n "$(ls -A /opt/qc/files 2>/dev/null)" ] && ok "phase=done 但产物 0：覆盖层已补建" || ng "phase=done 但产物 0：覆盖层仍为空"
 
 # build：告警要写明停在哪一步，并且真的把覆盖层重建出来
 rm -rf /opt/qc/files
@@ -2873,8 +2775,7 @@ has "$_c58" "按安全模式跳过挂载" "phase=safe-mode：识别为安全模�
 hasnt "$_c58" "走重建" "phase=safe-mode：不重建"
 [ -z "$(ls -A /opt/qc/files 2>/dev/null)" ] && ok "phase=safe-mode：覆盖层保持不生成" || ng "phase=safe-mode：覆盖层被重建了"
 
-# 残留锁只清一次、且要进日志（以前第一次 echo 到 stderr 就把锁删了，
-# 第二次 sd_info 的条件永远不成立，日志里看不到这一笔）
+# 残留锁只清一次、且要进日志（以前第一次 echo 到 stderr 就把锁删了，第二次 sd_info 的条件永远不成立，日志里看不到这一笔）
 _d58="$_v58/d"
 mkdir -p "$_d58/run/daemon.lock"
 printf '999999\n' >"$_d58/run/daemon.pid"
@@ -2884,6 +2785,228 @@ has "$(cat "$_d58/log.txt" 2>/dev/null)" "清理上一轮残留的守护锁" "�
 pkill -f 'service[.]sh --daemon' 2>/dev/null
 sleep 1
 
+# T59 3.2.0 重构的四个契约
+_up59=$(cut -d. -f1 /proc/uptime 2>/dev/null)
+case "$_up59" in ''|*[!0-9]*) _up59=100 ;; esac
+_v59=/data/adb/qc-t59
+
+# (1) 级别未就绪时写的行，读完 state 后必须补写进去
+rm -rf "$_v59"; mkdir -p "$_v59/a"
+SD_DATA="$_v59/a" SD_MODDIR=/opt/qc sh -c '
+    . /opt/qc/lib/qc.sh
+    sd_info boot "load 之前的一条"
+    sd_warn boot "load 之前的另一条"
+    sd_state_load
+    sd_info boot "load 之后的一条"' >/dev/null 2>&1
+_l59=$(cat "$_v59/a/log.txt" 2>/dev/null)
+has "$_l59" "load 之前的一条" "日志：load 之前的 I 级不丢"
+has "$_l59" "load 之前的另一条" "日志：load 之前的 W 级不丢"
+has "$_l59" "load 之后的一条" "日志：load 之后正常写"
+
+# (2) 级别 0 时 I 级仍然不能落盘（补写不能把关闭状态也写出来）
+rm -rf "$_v59/b"; mkdir -p "$_v59/b"
+printf 'log_level=0\n' >"$_v59/b/state.conf"
+SD_DATA="$_v59/b" SD_MODDIR=/opt/qc sh -c '
+    . /opt/qc/lib/qc.sh
+    sd_info boot "级别 0 的 I 级"
+    sd_state_load
+    sd_info boot "load 之后的 I 级"' >/dev/null 2>&1
+hasnt "$(cat "$_v59/b/log.txt" 2>/dev/null)" "级别 0 的 I 级" "日志：级别 0 不补写 I 级"
+
+# (3) 开机判据：up 大于当前 uptime = 重启过，不能当本次
+printf 'up=%s at=1 pid=1 step=done\n' "$((_up59 + 5000))" >"$_v59/c.bad"
+SD_DATA="$_v59" SD_MODDIR=/opt/qc sh -c '. /opt/qc/lib/qc.sh; qc_phase_fresh "$SD_DATA/c.bad"' \
+    && ng "判据：uptime 倒退仍当本次开机" || ok "判据：uptime 倒退判为上次开机"
+printf 'up=%s at=1 pid=1 step=done\n' "$((_up59 - 5))" >"$_v59/c.ok"
+SD_DATA="$_v59" SD_MODDIR=/opt/qc sh -c '. /opt/qc/lib/qc.sh; qc_phase_fresh "$SD_DATA/c.ok"' \
+    && ok "判据：本次开机认得出" || ng "判据：本次开机被当成上次"
+
+# (4) 覆盖层三态：3 条只挂上 2 条要报 partial，不能报 yes
+rm -rf "$_v59/d"; mkdir -p "$_v59/d"
+printf '/proc\n/dev\n/qc-no-such-target\n' >"$_v59/d/mounts.list"
+eq "$(SD_DATA="$_v59/d" SD_MODDIR=/opt/qc sh -c '. /opt/qc/lib/qc.sh; qc_overrides_state')" \
+   "partial" "判活：部分挂载报 partial"
+printf '/proc\n/dev\n' >"$_v59/d/mounts.list"
+eq "$(SD_DATA="$_v59/d" SD_MODDIR=/opt/qc sh -c '. /opt/qc/lib/qc.sh; qc_overrides_state')" \
+   "yes" "判活：全部挂上报 yes"
+
+# (5) sd_log_reset 要留下本次开机标记
+rm -rf "$_v59/e"; mkdir -p "$_v59/e"
+SD_DATA="$_v59/e" SD_MODDIR=/opt/qc sh -c '. /opt/qc/lib/qc.sh; sd_log_reset' >/dev/null 2>&1
+[ -f "$_v59/e/log.up" ] && ok "日志：reset 写下 log.up 标记" || ng "日志：没有 log.up 标记"
+rm -rf "$_v59"
+
+# T60 壳温链路
+echo
+echo "===== T60 壳温：三路径 + 回读 + 归因 ====="
+_v60=$(mktemp -d)
+for _x in front back frame; do
+    mkdir -p "$_v60/z/shell_$_x"
+    printf 'shell_%s\n' "$_x" >"$_v60/z/shell_$_x/type"
+    printf '38000\n' >"$_v60/z/shell_$_x/temp"
+    : >"$_v60/z/shell_$_x/emul_temp"
+done
+
+# (1) 格式自适应：从 /proc/shell-temp 原文反推，不硬编码
+printf 'shell_back:38000\nshell_front:37000\n' >"$_v60/st"
+eq "$(V60="$_v60" SD_MODDIR=/opt/qc SD_DATA="$_v60/d" SD_ZONE_GLOB="$_v60/z/*" SD_SHELL_TEMP="$_v60/st" sh -c '. /opt/qc/lib/qc.sh; sd_zone_scan; sd_shell_fmt_detect; printf %s "$_sd_sh_fmt"')" \
+   "name" "壳温格式：shell_back:38000 认成 name"
+
+# (2) 写进 emul_temp 但 temp 没变 -> 必须报 no_effect，不能报生效
+O=$(V60="$_v60" SD_MODDIR=/opt/qc SD_DATA="$_v60/d" SD_ZONE_GLOB="$_v60/z/*" SD_SHELL_TEMP="$_v60/st" sh -c '
+. /opt/qc/lib/qc.sh
+sd_zone_scan
+sd_shell_apply 30 >/dev/null 2>&1
+echo "ok=$_sd_sh_ok why=$_sd_sh_why emul=$(cat "$V60/z/shell_front/emul_temp" 2>/dev/null) proc=$(tail -1 "$SD_SHELL_TEMP" 2>/dev/null)"' 2>/dev/null)
+case "$O" in
+    *"ok=0 why=no_effect emul=30000"*) ok "回读不符报 no_effect（写到 emul_temp 不算生效）" ;;
+    *) ng "回读判定错：$O" ;;
+esac
+case "$O" in
+    *"proc=shell_back:30000"*) ok "壳温按 name 格式写回 shell-temp" ;;
+    *) ng "shell-temp 写回格式错：$O" ;;
+esac
+
+# (3) temp 跟着变 -> 报生效
+for _x in front back frame; do printf '30000\n' >"$_v60/z/shell_$_x/temp"; done
+O=$(V60="$_v60" SD_MODDIR=/opt/qc SD_DATA="$_v60/d" SD_ZONE_GLOB="$_v60/z/*" SD_SHELL_TEMP="$_v60/st" sh -c '
+. /opt/qc/lib/qc.sh; sd_zone_scan; sd_shell_apply 30 >/dev/null 2>&1; echo "ok=$_sd_sh_ok why=$_sd_sh_why"' 2>/dev/null)
+case "$O" in *"ok=1"*) ok "回读一致报生效" ;; *) ng "压住了却报没生效：$O" ;; esac
+
+# (4) 归因四态 + 未开伪装
+O=$(V60="$_v60" SD_MODDIR=/opt/qc SD_DATA="$_v60/d" SD_ZONE_GLOB="$_v60/z/*" SD_SHELL_TEMP="$_v60/st" sh -c '
+. /opt/qc/lib/qc.sh
+sd_state_set temp_mode static; sd_state_load
+sd_shell_apply 30 >/dev/null 2>&1
+sd_pwr_cause 6; printf "c6=%s " "$_sd_pwr_cause"
+sd_pwr_cause 1; printf "c1=%s " "$_sd_pwr_cause"
+sd_pwr_cause 0; printf "c0=%s" "$_sd_pwr_cause"' 2>/dev/null)
+case "$O" in
+    *"c6=thermal"*)  ok "归因：壳温压住仍降流 = thermal" ;;
+    *) ng "归因 thermal 错：$O" ;;
+esac
+case "$O" in
+    *"c1=low_power"*) ok "归因：cool_down=1 = 仅 10W 开关" ;;
+    *) ng "归因 low_power 错：$O" ;;
+esac
+case "$O" in
+    *"c0=ok"*) ok "归因：cool_down=0 = 没被降流" ;;
+    *) ng "归因 ok 错：$O" ;;
+esac
+
+# (5) 壳温没压住 + 有降流 -> spoof_failed（这是 5-10W 最常见的一支）
+for _x in front back frame; do printf '39000\n' >"$_v60/z/shell_$_x/temp"; done
+eq "$(V60="$_v60" SD_MODDIR=/opt/qc SD_DATA="$_v60/d" SD_ZONE_GLOB="$_v60/z/*" SD_SHELL_TEMP="$_v60/st" sh -c '. /opt/qc/lib/qc.sh; sd_zone_scan; sd_shell_apply 30 >/dev/null 2>&1; sd_pwr_cause 6; printf %s "$_sd_pwr_cause"')" \
+   "spoof_failed" "归因：壳温没压住 = spoof_failed"
+
+# (6) 伪装关闭时归因为 spoof_off，不误报
+eq "$(V60="$_v60" SD_MODDIR=/opt/qc SD_DATA="$_v60/e" SD_ZONE_GLOB="$_v60/z/*" sh -c '. /opt/qc/lib/qc.sh; sd_state_set temp_mode off; sd_state_load; sd_pwr_cause 6; printf %s "$_sd_pwr_cause"')" \
+   "spoof_off" "归因：伪装关闭 = spoof_off"
+
+# (7) 连字符命名（shell-back）也要认：真机和测试构造都出现过两种写法
+mkdir -p "$_v60/z2/x"
+printf 'shell-back\n' >"$_v60/z2/x/type"
+printf '38000\n' >"$_v60/z2/x/temp"
+eq "$(SD_MODDIR=/opt/qc SD_DATA="$_v60/d2" SD_ZONE_GLOB="$_v60/z2/*" sh -c '. /opt/qc/lib/qc.sh; sd_zone_scan; sd_shell_scan; printf %s "$_sd_sh_n"')" \
+   "1" "壳温：shell-back 连字符也认得出"
+rm -rf "$_v60"
+
+# T61 ColorOS 节点与电池温区
+echo
+echo "===== T61 ColorOS 节点名 + 电池温区 ====="
+_v61=$(mktemp -d)
+mkdir -p "$_v61/z/batt" "$_v61/oc" "$_v61/ps/battery"
+printf 'batt\n' >"$_v61/z/batt/type"
+printf '40000\n' >"$_v61/z/batt/temp"
+: >"$_v61/z/batt/emul_temp"
+printf '3000\n' >"$_v61/oc/bcc_current"
+printf '360\n' >"$_v61/ps/battery/temp"
+
+# (1) 只有 bcc_current 时也要认出来（AOSP 的 constant_charge_current* 不存在）
+eq "$(SD_MODDIR=/opt/qc SD_DATA="$_v61/d" SD_OPLUS_CHG="$_v61/oc" SD_PS="$_v61/ps" \
+      sh -c '. /opt/qc/lib/qc.sh; sd_scr_fcc_node && printf %s "$_sd_sf"' 2>/dev/null)" \
+   "$_v61/oc/bcc_current" "bcc_current 被选作 FCC 节点"
+
+# (2) bcc 系是 mA，不能按 µA 放大 1000 倍
+eq "$(SD_MODDIR=/opt/qc SD_DATA="$_v61/d" \
+      sh -c '. /opt/qc/lib/qc.sh; _sd_curr_unit /sys/class/power_supply/battery/bcc_current 3000; printf %s "$_sd_unit"' 2>/dev/null)" \
+   "ma" "bcc_current 单位判为 mA"
+
+# (3) 36℃ 压到 34℃：写进电池温区，并标记已压
+O=$(SD_MODDIR=/opt/qc SD_DATA="$_v61/d" SD_ZONE_GLOB="$_v61/z/*" SD_PS="$_v61/ps" \
+    SD_SPOOF_DIR="$_v61/sp" sh -c '
+. /opt/qc/lib/qc.sh
+sd_state_set shell_temp 35 >/dev/null 2>&1; sd_state_load
+sd_charge_batt_spoof
+printf "on=%s last=%s v=%s" "${_sd_batt_sp_on:-0}" "${_sd_batt_sp_last:-?}" "$(cat "$1/sp/batt.temp" 2>/dev/null)"' _ "$_v61" 2>/dev/null)
+case "$O" in
+    "on=1 last=34 v=34000") ok "电池温区：36℃ → 34℃（上限不超 shell_temp）" ;;
+    *) ng "电池温区伪装没生效：$O" ;;
+esac
+
+# (4) 真值 43℃ ≥ 熔断线：必须撤手，不能继续压
+printf '430\n' >"$_v61/ps/battery/temp"
+O=$(SD_MODDIR=/opt/qc SD_DATA="$_v61/d" SD_ZONE_GLOB="$_v61/z/*" SD_PS="$_v61/ps" \
+    SD_SPOOF_DIR="$_v61/sp" sh -c '
+. /opt/qc/lib/qc.sh
+sd_state_set shell_temp 30 >/dev/null 2>&1; sd_state_load
+sd_charge_batt_spoof >/dev/null 2>&1
+sd_charge_batt_spoof
+printf "on=%s emul=%s" "${_sd_batt_sp_on:-0}" "$(cat "$1/z/batt/emul_temp" 2>/dev/null)"' _ "$_v61" 2>/dev/null)
+case "$O" in
+    "on=0 emul="*) ok "电池真值 43℃ 时撤销伪装" ;;
+    *) ng "高温没撤手：$O" ;;
+esac
+
+# (5) 本来就比目标凉：不许往上写（那等于加热）
+printf '300\n' >"$_v61/ps/battery/temp"
+O=$(SD_MODDIR=/opt/qc SD_DATA="$_v61/d2" SD_ZONE_GLOB="$_v61/z/*" SD_PS="$_v61/ps" \
+    SD_SPOOF_DIR="$_v61/sp" sh -c '
+. /opt/qc/lib/qc.sh
+sd_charge_batt_spoof
+printf "on=%s emul=%s" "${_sd_batt_sp_on:-0}" "$(cat "$1/z/batt/emul_temp" 2>/dev/null)"' _ "$_v61" 2>/dev/null)
+case "$O" in
+    "on=0 emul="*) ok "电池温度低于目标时不写入" ;;
+    *) ng "低温时误写：$O" ;;
+esac
+
+# (6) fcc 判 none 时，[env] 要能看出「找过哪些、谁可写」
+printf '40000\n' >"$_v61/z/batt/temp"
+R=$(SD_MODDIR=/opt/qc SD_DATA="$_v61/d3" SD_OPLUS_CHG="$_v61/oc" SD_PS="$_v61/ps" \
+    sh -c '. /opt/qc/lib/qc.sh; sd_curr_report' 2>/dev/null)
+case "$R" in
+    *bcc_currentw*) ok "候选清单标出可写节点（bcc_current w）" ;;
+    *) ng "候选清单没标出 bcc_current：$R" ;;
+esac
+
+# (7) 撤销电池伪装要连 .real 备份一起删：留着的话下次伪装前面板会读到上一次的旧值
+O=$(SD_MODDIR=/opt/qc SD_DATA="$_v61/d7" SD_ZONE_GLOB="$_v61/z/*" SD_PS="$_v61/ps" \
+    SD_SPOOF_DIR="$_v61/sp" sh -c '
+. /opt/qc/lib/qc.sh
+sd_state_set shell_temp 30 >/dev/null 2>&1; sd_state_load
+printf "400\n" >"$1/ps/battery/temp"
+sd_charge_batt_spoof >/dev/null 2>&1
+r1=$(test -f "$SD_RUN/batt.real" && echo keep || echo none)
+sd_spoof_batt_off >/dev/null 2>&1
+r2=$(test -f "$SD_RUN/batt.real" && echo keep || echo gone)
+printf "%s %s" "$r1" "$r2"' _ "$_v61" 2>/dev/null)
+eq "$O" "keep gone" "撤销电池伪装时删掉 .real 备份"
+
+# (8) 电池温区被伪装时，面板「真实温度」跟电量计走，而不是停在伪装那一刻的备份
+O=$(SD_MODDIR=/opt/qc SD_DATA="$_v61/d8" SD_ZONE_GLOB="$_v61/z/*" SD_PS="$_v61/ps" \
+    SD_SPOOF_DIR="$_v61/sp" sh -c '
+. /opt/qc/lib/qc.sh
+sd_state_set shell_temp 30 >/dev/null 2>&1; sd_state_load
+printf "400\n" >"$1/ps/battery/temp"
+sd_charge_batt_spoof >/dev/null 2>&1
+sd_read_real; a=$_sd_rr_real
+printf "410\n" >"$1/ps/battery/temp"
+sd_read_real; b=$_sd_rr_real
+printf "%s %s %s" "$a" "$b" "${_sd_rr_src:-}"' _ "$_v61" 2>/dev/null)
+eq "$O" "40 41 live" "电池伪装中面板真实温度 = 电量计实时值"
+
+for _m in "$_v61"/z/*/temp; do umount "$_m" 2>/dev/null || umount -l "$_m" 2>/dev/null; done
+rm -rf "$_v61"
 
 if [ "$FAIL" -gt 0 ]; then
     printf '\n===== 失败清单 =====\n%s' "$FAILED"

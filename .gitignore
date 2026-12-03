@@ -1,0 +1,15 @@
+# 构建产物
+*.zip
+*.log
+files/
+overrides/
+
+# 系统与编辑器
+.DS_Store
+Thumbs.db
+*.swp
+*~
+.idea/
+.vscode/
+
+# shell 仓不含 C 守护二进制，C 仓的 bin/qcmon 要入库

@@ -1,9 +1,4 @@
 #!/system/bin/sh
-# ---------------------------------------------------------------
-# Quick Charge (QC) — 源码完全公开，可自由查看、修改、分发。
-# 禁止商业用途，禁止用于任何违反法律法规的场景。
-# Fully open source. Commercial use and any unlawful use prohibited.
-# ---------------------------------------------------------------
 
 SD_DATA="${SD_DATA:-/data/adb/quickcharge}"
 case "$SD_DATA" in ""|/|/data|/data/adb|/data/adb/) SD_DATA=/data/adb/quickcharge ;; esac
@@ -66,6 +61,29 @@ for z in /sys/class/thermal/thermal_zone*; do
     unmount_one "$z/temp"
 done
 
+# 守护活着时 TERM 会走 trap 里的 sd_uf_release；守护已经死了（崩溃/被系统杀）
+# 就没人撤票了，force_active 会一直留在 1。这里兜一层，不依赖守护是否还活着。
+_up=""; _orig=""
+[ -s "$SD_RUN/ufcs.lease" ] && read -r _up _orig <"$SD_RUN/ufcs.lease" 2>/dev/null
+case "$_up" in ufcs) _vd=/proc/oplus-votable/UFCS_CURR ;; pps) _vd=/proc/oplus-votable/PPS_CURR ;; *) _vd="" ;; esac
+# 先读原值再关 active：关掉之后驱动可能把 force_val 归零，那时判不出节点量纲。
+_raw=""
+[ -n "$_vd" ] && [ -e "$_vd/force_val" ] && _raw=$(cat "$_vd/force_val" 2>/dev/null)
+for d in /proc/oplus-votable/UFCS_CURR /proc/oplus-votable/PPS_CURR \
+         /proc/oplus-votable/UFCS /proc/oplus-votable/PPS; do
+    [ -e "$d/force_active" ] || continue
+    printf '0\n' 2>/dev/null >"$d/force_active"
+done
+case "$_orig" in
+    ''|0|*[!0-9]*) ;;
+    *)
+        # lease 里的原值归一成了 mA；节点报 µA 时要乘回去，否则驱动下次自己激活
+        # 会沿用一个小 1000 倍的额度（3mA），充电直接趴下。
+        case "$_raw" in ''|*[!0-9]*) _raw=0 ;; esac
+        if [ "$_raw" -gt 20000 ]; then _wv=$((_orig * 1000)); else _wv=$_orig; fi
+        printf '%s\n' "$_wv" 2>/dev/null >"$_vd/force_val" ;;
+esac
+
 for d in /dev/qc "${SD_SPOOF_DIR:-}"; do
     [ -n "$d" ] && [ -d "$d" ] || continue
     for f in "$d"/*.temp; do
@@ -75,11 +93,13 @@ for d in /dev/qc "${SD_SPOOF_DIR:-}"; do
 done
 
 if [ -e /proc/shell-temp ]; then
-    t=0
-    while [ "$t" -le 9 ]; do
-        printf '%s 0\n' "$t" 2>/dev/null >/proc/shell-temp
-        t=$((t + 1))
-    done
+    {
+        t=0
+        while [ "$t" -le 9 ]; do
+            printf '%s 0\n' "$t"
+            t=$((t + 1))
+        done
+    } 2>/dev/null >/proc/shell-temp
 fi
 
 if [ -d /data/adb/modules/meta-nomount ] || [ -d /data/adb/modules/nomount ]; then

@@ -1,9 +1,4 @@
 #!/system/bin/sh
-# ---------------------------------------------------------------
-# Quick Charge (QC) — 源码完全公开，可自由查看、修改、分发。
-# 禁止商业用途，禁止用于任何违反法律法规的场景。
-# Fully open source. Commercial use and any unlawful use prohibited.
-# ---------------------------------------------------------------
 
 sd_usage() {
     cat <<'EOF'
@@ -29,12 +24,15 @@ Quick Charge (QC) 控制入口。
   restart                      重启守护进程（改完参数后强制立即生效）
   hz <60-185|off> [soft|hard]  设置刷新率；hard 额外锁定内容帧率匹配
   hzguard <on|off>             开关强制锁定（档位不变，只切换力度）
+  ufcs <on|off>                UFCS / PPS 自动提流（默认开；检测到公有快充就接管）
+  ufcs mv <4000-4600>          目标电池电压 mV
+  ufcs t <36-60>               提流熔断温度 ℃
   power                        电流 / 电压 / 功率读数（JSON，供面板采样）
   pscale <50-200>              电流校准百分比，读数偏低/偏高时微调（默认 100）
   cells <auto|1|2>             电芯数：自动判断 / 强制单芯 / 强制双芯
   unlock <on|off>              取消充电阶梯限流（写 thermal HAL 的限流节点，不按温度撤销）
   tiers                        充电阶梯诊断：列出所有能限流的节点与当前值
-  level <0-4>                  日志 0关（默认） 1事件 2详细 3逐轮 4调试；开 1/2 会先写环境头
+  level <on|off>               诊断日志开关（默认开，开启即详细级；off 完全静默）
   logs [e|w|i|d|boot|daemon|N] 查看日志
   mount | umount               手动挂载 / 卸载配置覆盖层
   overrides <on|off>           配置改写总开关（off 只卸覆盖层，温度伪装照常）
@@ -113,19 +111,25 @@ sd_do_status() {
                 else
                     printf '亮屏快充  已接管（回写 FCC）\n'
                 fi ;;
-        none)   printf '亮屏快充  本机不支持（无屏幕状态参数，也没有电池侧电流节点）\n' ;;
+        none)   printf '亮屏快充  本机不支持（无屏幕状态参数，也没有可写的电池侧电流节点）\n' ;;
         disabled) printf '亮屏快充  当前「关闭」模式，不接管\n' ;;
         *)      if [ "$_sd_screen_on" = 0 ]; then
                     printf '亮屏快充  已记基准，等待接管\n'
+                elif [ -f "$SD_FCC_NORM" ]; then
+                    printf '亮屏快充  等待充电（已有基准 %smA）\n' "$(cat "$SD_FCC_NORM" 2>/dev/null)"
                 else
-                    printf '亮屏快充  等待充电\n'
-                fi ;;
+                    printf '亮屏快充  等待充电（还没学到基准，息屏充一次即可）\n'
+                fi ;; 
     esac
     dpid=$(sd_daemon_pid 2>/dev/null)
     case "$(sd_mount_mode)" in
         nomount)      nmn=$(wc -l <"$SD_NM_LIST" 2>/dev/null | tr -d ' ')
-                      printf '配置      %s（NoMount 注入，无挂载）\n' "注入 ${nmn:-0} 个文件" ;;
-        nomount-idle) printf '配置      NoMount 在位，但没有注入文件\n' ;;
+                      if sd_nm_bin >/dev/null 2>&1 && sd_nm_needs_inject; then
+                          printf '配置      %s 个文件已生成，NoMount 规则未注入（执行 sh action.sh mount 补注）\n' "${nmn:-0}"
+                      else
+                          printf '配置      %s（NoMount 注入，无挂载）\n' "注入 ${nmn:-0} 个文件"
+                      fi ;;
+        nomount-idle) printf '配置      NoMount 在位，但没有注入文件（产物未生成或 nm.list 为空，执行 rebuild）\n' ;;
         meta)         nmn=$(wc -l <"$SD_NM_LIST" 2>/dev/null | tr -d ' ')
                       printf '配置      %s（%s 托管，开机挂载）\n' "${nmn:-0} 个文件" "$(sd_mm_name)" ;;
         meta-idle)    printf '配置      %s 在位，但没有交付文件\n' "$(sd_mm_name)" ;;
@@ -150,7 +154,7 @@ sd_do_status() {
     read -r bc 2>/dev/null <"$SD_DATA/boot.count"
     case "$bc" in ''|*[!0-9]*) bc=0 ;; esac
     [ "$bc" -gt 3 ] && printf '⚠ 安全模式：连续 %s 次开机未完成，本次未挂载配置\n' "$bc"
-    printf '日志级别  %s\n' "$(sd_state_int log_level 0 0 4)"
+    printf '诊断日志  %s\n' "$( [ "$(sd_state_int log_level 2 0 2)" = 0 ] && printf 关闭 || printf 开启（详细） )"
 }
 
 sd_do_json() {
@@ -204,7 +208,7 @@ sd_do_json() {
         "$(sd_prop_get version)" \
         "$mode" "$shv" "$shset" "$tgt"
     printf '"core":"%s","noncore":"%s","level":"%s",' \
-        "$c" "$nc" "$(sd_state_get log_level 0)"
+        "$c" "$nc" "$(sd_state_int log_level 2 0 2)"
     printf '"sentinel":"%s","real":%s,"real_src":"%s","real_age":%s,"real_why":"%s","emul_ok":%s,' \
         "$sname" "$rj" "$src" "$rage" "${_sd_rr_why:-}" "${_sd_rr_emul:--1}"
     [ "$_sd_screen_ticks" -gt 0 ] || sd_screen_tick
@@ -218,8 +222,18 @@ sd_do_json() {
         "$(sd_state_get batt_spoof off)" \
         "$(sd_batt_real_v && printf '%s' "$_sd_rv" || printf 'null')" \
         "$([ "$(sd_state_get chg_unlock 0)" = 1 ] && echo true || echo false)"
+    sd_proto_forget
+    sd_proto_resolve
+    _ufp=""; _ufma=0; _ufmv=0
+    [ -s "$SD_UF_STATE" ] && read -r _ufp _ufma _ufmv <"$SD_UF_STATE" 2>/dev/null
+    case "$_ufma" in ''|*[!0-9]*) _ufma=0 ;; esac
+    case "$_ufmv" in ''|*[!0-9]*) _ufmv=0 ;; esac
+    printf '"proto":"%s","uf":"%s","uf_auto":%s,"uf_ma":%s,"uf_mv":%s,"uf_t":%s,"uf_tgt":%s,' \
+        "${_sd_proto:-unknown}" "$(sd_uf_state)" "$(sd_state_int ufcs_auto 1 0 1)" \
+        "$_ufma" "$_ufmv" "$(sd_state_int ufcs_t 42 36 60)" \
+        "$(sd_state_int ufcs_mv 4400 4000 4600)"
     printf '"log_level":%s,"tick":%s,"mounted":%s,"daemon":%s,"daemon_age":%s,"boot_count":%s,"safety":%s,' \
-        "$(sd_state_int log_level 0 0 4)" "$(sd_state_int tick 15 5 300)" \
+        "$(sd_state_int log_level 2 0 2)" "$(sd_state_int tick 15 5 300)" \
         "$mt" "$dm" "$dage" "$bc" "$([ "$bc" -gt 3 ] && echo true || echo false)"
     zc=0; for _e in $_sd_zones; do zc=$((zc + 1)); done
     nmn=0
@@ -296,9 +310,7 @@ sd_set_scope() {
         else
             echo "$label 伪装 -> ${v}℃"
         fi
-        # 报这个值不等于"整机就这个温度"：温区是策略的输入，写得越高，
-        # 整机越早进入降频/降流，充电功率也会被一起压。一加 15 那份日志里
-        # 把 33 个核心温区写成 45℃，随后 9 分钟充电一直上不去。
+        # 报这个值不等于"整机就这个温度"：温区是策略的输入，写得越高，整机越早进入降频/降流，充电功率也会被一起压。
         [ "$scope" = core ] &&             echo "  提醒：核心温区写得越高，整机越早降频；充电功率可能被一起压。"
         return 0
     fi
@@ -335,6 +347,17 @@ sd_set_pscale() {
     echo "电流校准 -> $v%（100 为原始读数）"
 }
 
+# batt_spoof 在覆盖层指纹里（它决定 SkinTemperatureNode 指向谁）。
+# 只改 state 不重建的话，QEGA_Config 要等下次重启才跟着变。
+_sd_batt_rebuild_overrides() {
+    [ "$(sd_state_get overrides_off 0)" = 0 ] || return 0
+    sd_umount_overrides
+    rm -f "$SD_BUILT" 2>/dev/null
+    sd_build_overrides
+    sd_mount_overrides
+    sd_dbg cmd "batt_spoof 变化，已重建配置覆盖层"
+    return 0
+}
 
 sd_set_batt() {
     local v="$1" real
@@ -342,6 +365,7 @@ sd_set_batt() {
         off|0)
             sd_state_set batt_spoof off
             sd_spoof_batt_off
+            _sd_batt_rebuild_overrides
             sd_info cmd "电池 NTC 伪装 → 关闭"
             echo "电池 NTC 伪装 -> 关闭（电池温度恢复真实）"
             return 0 ;;
@@ -361,6 +385,7 @@ sd_set_batt() {
         echo "电池 NTC 伪装 -> ${v}℃（真实 ${real}℃；不按温度撤销）"
         echo "  注意：系统读到的电池温度被钉在 ${v}℃，与真实 ${real}℃ 不一致；"
         echo "        按温区判档的策略会据此重新算电流，功率可能跟着抖。"
+        _sd_batt_rebuild_overrides
     else
         echo "电池伪装写入失败：本机电池温区没有可挂载的 temp 节点"
         sd_state_set batt_spoof off
@@ -401,11 +426,11 @@ sd_menu_sub() {
                 4) sd_set_scope core 50 ;; 5) sd_set_scope core 55 ;; 6) sd_set_scope core 60 ;;
             esac ;;
         misc)
-            printf '\n1) 日志：事件级（量小，可长期开）  2) 日志：详细（复现一次就能定位）  3) 看错误日志  4) 看开机日志  0) 返回\n选择: '
+            printf '\n1) 诊断日志：开启  2) 诊断日志：关闭  3) 看错误日志  4) 看开机日志  0) 返回\n选择: '
             read -r t || return 0
             case "$t" in
-                1) sd_set_log 1; echo "日志 -> 事件级" ;;
-                2) sd_set_log 2; echo "日志 -> 详细" ;;
+                1) sd_set_log 2; echo "诊断日志 -> 开启（详细）" ;;
+                2) sd_set_log 0; echo "诊断日志 -> 关闭" ;;
                 3) printf '\033[H\033[J'; sd_do_logs e 40 ;;
                 4) printf '\033[H\033[J'; sd_do_logs boot 80 ;;
             esac ;;
@@ -431,8 +456,7 @@ sd_menu() {
     done
 }
 
-# 只给会改状态的命令写段头。power/json/status 这些面板每 3 秒就要调一次，
-# 每次写 6 行会把日志刷满，真正有用的记录全被埋掉。
+# 只给会改状态的命令写段头。
 case "${1:-}" in
     ''|power|json|status|log|dump|diag|chg|env|zones|probe|check|ver|version|help) ;;
     *) [ "${_sd_lv:-3}" -ge 3 ] && sd_session cmd "命令行: $*" ;;
@@ -443,14 +467,29 @@ _CMD="${1:-}"
 case "$1" in
     status)  sd_do_status ;;
     json)    sd_do_json
-             # 面板每次拉状态顺手校正一次描述：守护被外部杀掉后，模块页那边
-             # 没人再写 module.prop，只能靠这次刷新把「未运行」落下去
+             # 面板每次拉状态顺手校正一次描述：守护被外部杀掉后，模块页那边没人再写 module.prop，只能靠这次刷新把「未运行」落下去
              sd_sync_desc ;;
     env)     sd_dump_env; grep '\[env\]' "$SD_LOG" 2>/dev/null | tail -n 4 ;;
     probe)   sd_probe ;;
     zones)   sd_zones_report ;;
     check)   sd_check ;;
     diag)    shift; sd_diag "${1:-120}" "${2:-2}" ;;
+    ufcs)    shift
+             case "${1:-on}" in
+                 on)  sd_state_set ufcs_auto 1; rm -f "$SD_UF_HOLD" 2>/dev/null
+                      echo "UFCS/PPS 自动提流：开" ;;
+                 off) sd_state_set ufcs_auto 0; sd_uf_release "手动停用"
+                      echo "UFCS/PPS 自动提流：关" ;;
+                 mv)  v="${2:-}"
+                      case "$v" in ''|*[!0-9]*) echo "目标电压需为 4000~4600 的整数"; exit 1 ;; esac
+                      { [ "$v" -ge 4000 ] && [ "$v" -le 4600 ]; } || { echo "目标电压需为 4000~4600 的整数"; exit 1; }
+                      sd_state_set ufcs_mv "$v"; echo "目标电压 -> ${v}mV" ;;
+                 t)   v="${2:-}"
+                      case "$v" in ''|*[!0-9]*) echo "熔断温度需为 36~60 的整数"; exit 1 ;; esac
+                      { [ "$v" -ge 36 ] && [ "$v" -le 60 ]; } || { echo "熔断温度需为 36~60 的整数"; exit 1; }
+                      sd_state_set ufcs_t "$v"; echo "熔断温度 -> ${v}℃" ;;
+                 *)   echo "用法：ufcs on|off|mv <4000-4600>|t <36-60>"; exit 1 ;;
+             esac ;;
     temp)    shift; sd_set_temp "$@" ;;
     shell)   shift; sd_set_temp static "${1:-}" ;;
     core)    shift; sd_set_scope core "${1:-off}" ;;
@@ -460,8 +499,7 @@ case "$1" in
              case "$v" in ''|*[!0-9]*) echo "伪装温度需为 20~33 的整数"; exit 1 ;; esac
              { [ "$v" -ge 20 ] && [ "$v" -le 33 ]; } || { echo "伪装温度需为 20~33 的整数"; exit 1; }
              sd_state_set shell_temp "$v"
-             # 手改标记：升级迁移只改「从没被用户动过」的值，
-             # 否则把人家专门调好的 25 静默改成 30，升级即变慢。
+             # 手改标记：升级迁移只改「从没被用户动过」的值，否则把人家专门调好的 25 静默改成 30，升级即变慢。
              sd_state_set shell_temp_manual 1
              echo "伪装温度 -> ${v}℃" ;;
     restart) sd_daemon_stop
@@ -522,8 +560,8 @@ case "$1" in
                   *)        echo "用法: cells auto|1|2"; exit 1 ;;
               esac ;;
     level)   shift
-             if sd_set_log "${1:-2}"; then
-                 echo "日志级别 -> $(sd_state_int log_level 0 0 4)（0 关 / 1 事件 / 2 详细 / 3 逐轮 / 4 调试）"
+             if sd_set_log "${1:-on}"; then
+                 echo "诊断日志 -> $( [ "$(sd_state_int log_level 2 0 2)" = 0 ] && printf '关闭' || printf '开启（详细）' )"
              else
                  exit 1
              fi ;;
@@ -553,6 +591,11 @@ case "$1" in
              esac ;;
     reboot-safe)
         printf '0\n' >"$SD_DATA/boot.count"
+        # 三道闸一起清，否则「退出安全模式」只挂这一次，之后再掉就永远不补：
+        # phase.pfs 的 safe-mode、NoMount 无响应时落的 mw.hold、以及 mw.state 里已经 ≥3 的次数。
+        rm -f "$SD_RUN/mw.hold" "$SD_RUN/mw.state" 2>/dev/null
+        [ -f "$SD_DATA/phase.pfs" ] && \
+            sed -i 's/step=safe-mode/step=done/' "$SD_DATA/phase.pfs" 2>/dev/null
         sd_umount_overrides
         sd_build_overrides
         sd_mount_overrides

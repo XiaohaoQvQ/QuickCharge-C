@@ -1,9 +1,4 @@
 #!/system/bin/sh
-# ---------------------------------------------------------------
-# Quick Charge (QC) — 源码完全公开，可自由查看、修改、分发。
-# 禁止商业用途，禁止用于任何违反法律法规的场景。
-# Fully open source. Commercial use and any unlawful use prohibited.
-# ---------------------------------------------------------------
 
 MODDIR="${SD_MODDIR:-}"
 if [ -z "$MODDIR" ]; then
@@ -18,8 +13,7 @@ fi
 
 . "$MODDIR/lib/qc.sh"
 
-# 先读一次配置：日志级别在 state.conf 里，晚读一步，`service 阶段启动` 这类
-# 会话标记就会因为 _sd_lv 还是 0 被吞掉，日志只剩后面的 env 头。
+# 先读一次配置：日志级别在 state.conf 里，晚读一步，`service 阶段启动` 这类会话标记就会因为 _sd_lv 还是 0 被吞掉，日志只剩后面的 env 头。
 sd_state_load
 
 if [ "${SD_PHASE:-}" = "post-fs-data" ]; then
@@ -28,8 +22,8 @@ if [ "${SD_PHASE:-}" = "post-fs-data" ]; then
     exit 0
 fi
 
-_boot_ts=$(sd_boot_ts)
-if [ -f "$SD_LOG" ] && [ "$(sd_file_mtime "$SD_LOG")" -lt "$_boot_ts" ]; then
+# 日志是不是上一轮留下的：有 log.up 按单调时钟判，没有就退回 mtime。
+if [ -f "$SD_LOG" ] && ! sd_log_is_current; then
     sd_log_reset
     sd_info boot "清理上一轮日志（post-fs-data 未执行）"
 fi
@@ -80,33 +74,30 @@ sd_daemon() {
     _sd_reload=0
 
     mkdir -p "$SD_RUN" 2>/dev/null
+    # 先把「我在启动」写出去，父进程（sd_daemon_launch）才知道这个 pid 该等而不是再拉一个。
+    printf '%s\n' "$$" >"$SD_RUN/launch.pid" 2>/dev/null
 
     # C 守护包：把热路径整个交给 qcmon，不再走下面的 shell 循环。
-    # 只认 module.prop 的 channel=c：3.1.2/3.1.3 的 shell 包误带了二进制，
-    # 只看「文件在不在」会让 shell 版偷偷跑 C 守护，脚本侧的修复全部失效。
-    # 二进制缺失、不可执行或跑不起来时照旧走 shell 版本。
     if sd_use_c && [ "${SD_SHELL_DAEMON:-0}" != 1 ]; then
         if "$MODDIR/bin/qcmon" -v >/dev/null 2>&1; then
             # qcmon 读 SD_MODDIR（用于回写 module.prop 描述），MODDIR 是兼容旧名
             export SD_DATA
             export SD_MODDIR="$MODDIR"
             export MODDIR
-            # 静态守护没有 tzdata，localtime_r 会落 UTC；这里把当前偏移交过去，
-            # 日志时间才和脚本行一致（+0800）。
+            # 静态守护没有 tzdata，localtime_r 会落 UTC；这里把当前偏移交过去，日志时间才和脚本行一致（+0800）。
             SD_TZ=$(date +%z 2>/dev/null)
             [ -n "$SD_TZ" ] && export SD_TZ
             sd_info daemon "切换到 C 守护 qcmon（shell 版本仍可用 SD_SHELL_DAEMON=1 强制）"
             rm -rf "$lock" 2>/dev/null
             # 指纹先落地再 exec：下一轮 boot 段靠它判断跑的是不是这份代码
             sd_code_ver >"$SD_RUN/daemon.ver" 2>/dev/null
+            rm -f "$SD_RUN/launch.pid" 2>/dev/null
             exec "$MODDIR/bin/qcmon"
         fi
         sd_warn daemon "bin/qcmon 无法执行，回退 shell 守护"
     fi
 
-    # 非 C 通道却有个 qcmon 在跑（旧包残留、C 包装过又刷回 shell 包、手动执行过）：
-    # 两个守护共用 run/ 下的 scr.orig / fcc.norm / unlock.orig 备份，会互相覆盖；
-    # ≤3.1.12 的 qcmon 还会写 cool_down，能把 VOOC 直接打到 2W 档。
+    # 非 C 通道却有个 qcmon 在跑（旧包残留、C 包装过又刷回 shell 包、手动执行过）。
     if [ "$(sd_channel)" != c ] || [ "${SD_SHELL_DAEMON:-0}" = 1 ]; then
         for _p in /proc/[0-9]*; do
             _pid=${_p#/proc/}
@@ -132,14 +123,17 @@ sd_daemon() {
     sd_code_ver >"$SD_RUN/daemon.ver" 2>/dev/null
     printf '%s\n' "$$" >"$lock/pid"
     printf '%s\n' "$$" >"$SD_RUN/daemon.pid"
+    rm -f "$SD_RUN/launch.pid" 2>/dev/null
     sd_hb_write
 
     sd_state_load
     sd_zone_scan
     sd_session daemon "守护启动"
     sd_info daemon "守护启动 pid=$$"
+    # 上次可能崩在接管中途：先按 lease 撤票，别把 3000mA 的票留在节点上
+    sd_uf_recover
 
-    trap 'sd_info daemon "收到 TERM，退出"; rm -rf "$SD_RUN/daemon.lock"; rm -f "$SD_RUN/daemon.pid" "$SD_RUN/daemon.ver"; exit 0' TERM INT
+    trap 'sd_info daemon "收到 TERM，退出"; sd_uf_release "守护退出"; rm -rf "$SD_RUN/daemon.lock"; rm -f "$SD_RUN/daemon.pid" "$SD_RUN/daemon.ver" "$SD_RUN/launch.pid"; exit 0' TERM INT
 
     trap 'sd_info daemon "收到重载信号，立即刷新参数"; [ -n "${_sd_sp:-}" ] && kill "$_sd_sp" 2>/dev/null; _sd_reload=1' USR1
 
@@ -147,15 +141,24 @@ sd_daemon() {
 
     tick=$(sd_state_int tick 15 5 300)
     sd_info daemon "循环参数: tick=${tick}s temp=$(sd_state_get temp_mode off) shell=$(sd_state_int shell_temp 30 20 33)℃ channel=$(sd_channel)"
-    # 这行是「本进程加载了哪份代码」的自我记录；sd_dump_env 里那行是「磁盘上是
-    # 哪份」。两份都留：只有前者的日志（守护重启过、boot 段没重跑）也能对时间线；
-    # 只有后者的日志（boot 段跳过了守护）才抓得到「新瓶装旧酒」。
+    # 这行是「本进程加载了哪份代码」的自我记录；sd_dump_env 里那行是「磁盘上是哪份」。
     sd_info daemon "代码指纹 $(sd_code_ver)"
 
+    # 睡眠切片：UFCS/PPS 需要 2 秒的控制周期，主循环本身按 tick（默认 15s）走。
+    # 掉功率事件同理：15s 一拍抓不住 10 秒的掉档，2 秒一采才看得见。
     _sd_pause() {
-        sleep "$1" & _sd_sp=$!
-        wait $_sd_sp 2>/dev/null
-        _sd_sp=""
+        local left=$1 step
+        while [ "$left" -gt 0 ]; do
+            step=$left
+            [ "$step" -gt 2 ] && step=2
+            sleep "$step" & _sd_sp=$!
+            wait $_sd_sp 2>/dev/null
+            _sd_sp=""
+            left=$((left - step))
+            [ "${_sd_reload:-0}" = 1 ] && break
+            sd_uf_tick
+            sd_pwr_drop_watch
+        done
     }
 
     while :; do
@@ -181,11 +184,10 @@ sd_daemon() {
         # 电流节点在启动早期可能还没就绪，数量变了补一条（见 sd_curr_watch）
         if [ $((cnt % 4)) -eq 1 ]; then sd_curr_watch; fi
 
+        # 覆盖层兜底：开机阶段没挂上（生成失败、NoMount 规则晚到）就在守护里自动补，不再让用户去面板点「重挂」。
+        if [ "$cnt" -eq 1 ] || [ $((cnt % 8)) -eq 4 ]; then sd_mount_watch; fi
+
         # 屏幕判定只影响日志与轮询间隔，不再影响是否解除降流。
-        # 但判错了会影响读数，所以每轮守护启动记一次，排查时一眼能看出。
-        # 这个开关以前叫 _sd_scr_log，和 sd_scr_tick 的「上次记过的状态」共用一个
-        # 变量，两边每轮互相踩：这里记一条、把它置 1，那边发现 1≠fail 又记一条。
-        # 3.1.13 的 PLG110 日志里「屏幕 判定」77 条就是这么刷出来的。
         if [ "$_sd_scr_once" != 1 ]; then
             _sd_scr_once=1
             if [ -n "${_sd_bl_nodes# }" ]; then
@@ -240,12 +242,7 @@ sd_daemon() {
                 ;;
         esac
 
-        # 以前充电时压到 3s，为的是尽快把 cool_down 清零。3.1.13 起 cool_down
-        # 只读（写它会让 OPlus 重选档），3 秒一次只剩耗电，所以改回按配置走。
-        # 但「有东西在位」时必须留一个短周期：拔电、改模式要尽快还原，
-        # 不能因为用户把 tick 设成 60 就干等一分钟。
-        # 这一段必须放在模式处理之后 —— 刚启动时 _sd_last_out 还是空的，
-        # 放在前面会让第一轮就睡满 tick，拔电要等到一分钟以后才发现。
+        # 以前充电时压到 3s，为的是尽快把 cool_down 清零。
         _ws=$tick
         if [ "$_ws" -gt 10 ]; then
             if { [ -n "$_sd_last_out" ] && [ "$_sd_last_out" != 0 ]; } ||
@@ -257,6 +254,8 @@ sd_daemon() {
         sd_telemetry_sample
         sd_hb_write
         sd_telemetry_write
+
+        sd_uf_tick
 
         sd_hz_guard; _hzr=$?
         case "$_hzr" in
@@ -275,7 +274,7 @@ sd_daemon() {
         _sd_pause "$_ws"
     done
 
-    rm -rf "$SD_RUN/daemon.lock" "$SD_RUN/daemon.pid" "$SD_RUN/daemon.ver"
+    rm -rf "$SD_RUN/daemon.lock" "$SD_RUN/daemon.pid" "$SD_RUN/daemon.ver" "$SD_RUN/launch.pid"
     sd_info daemon "守护已停止"
 }
 
@@ -286,16 +285,9 @@ fi
 
 sd_session boot "service 阶段启动"
 
-# post-fs-data 这一轮到底跑完没有：它逐阶段写 phase.pfs（见 post-fs-data.sh
-# 顶部 qc_phase）。文件缺失或早于本次开机 = 没跑；停在非 done = 中途失败/被杀。
-# 两种都会让覆盖层是空的，而且 sd_mounts_alive 会把「内容相同」误判成「还挂着」，
-# 光问它得不到答案 —— 所以这里单独定性，后面按它强制补建。
-# `done` 与 `safe-mode` 是 post-fs-data 给出的结论，不算故障：安全模式是它
-# 主动跳过挂载，这里再「补建」一次就把它的决定推翻了。
+# post-fs-data 这一轮到底跑完没有：它逐阶段写 phase.pfs（见 post-fs-data.sh 顶部 qc_phase）。
 _pfs_state=ok
-if [ ! -f "$SD_DATA/phase.pfs" ]; then
-    _pfs_state=missing
-elif [ "$(sd_file_mtime "$SD_DATA/phase.pfs")" -lt "$_boot_ts" ]; then
+if ! qc_phase_fresh "$SD_DATA/phase.pfs"; then
     _pfs_state=missing
 else
     _pfs_step=$(sed -n 's/^.*step=\([A-Za-z-]*\).*$/\1/p' "$SD_DATA/phase.pfs" 2>/dev/null | head -1)
@@ -317,22 +309,33 @@ sd_wait_boot 60 || { sd_warn boot "boot_completed 未在 60s 内就绪，退出"
 
 printf '0\n' 2>/dev/null >"$SD_DATA/boot.count"
 
-if [ "$_pfs_state" = stuck ] && [ "$(sd_state_get overrides_off 0)" != 1 ]; then
-    # post-fs-data 没跑完，覆盖层要么是空的、要么是上一版留下的。重建比补挂可靠，
-    # 也不依赖 sd_mounts_alive 的判断（它现在不再拿「内容相同」当证据）。
-    # 注意 sd_build_overrides 指纹相同会短路，日志里跟着一条「配置已是最新」是正常现象。
-    sd_info boot "post-fs-data 未完成，走重建 + 补挂兜底"
+_ovn=$(sd_ovr_file_count)
+
+if [ "$_pfs_state" = stuck ] || \
+   { [ "$_ovn" -eq 0 ] && \
+     [ "$(sd_state_get overrides_off 0)" != 1 ] && [ "$_pfs_state" != safe ]; }; then
+    # post-fs-data 没跑完，或者产物是空的（模块更新把 $MODDIR/files 整个换掉、上一次生成中途失败只留下空目录）。
+    [ "$_pfs_state" = stuck ] && sd_info boot "post-fs-data 未完成，走重建 + 补挂兜底"
+    [ "$_ovn" -eq 0 ] && [ "$_pfs_state" != stuck ] && \
+        sd_warn boot "覆盖层产物为 0（mode=$(sd_mount_mode)），走重建 + 补挂兜底"
     sd_umount_overrides
-    _t0=$(date +%s)
+    _t0=$(date +%s 2>/dev/null); case "$_t0" in ''|*[!0-9]*) _t0=0 ;; esac
     sd_build_overrides
     sd_mount_overrides
-    _t1=$(date +%s)
+    _t1=$(date +%s 2>/dev/null); case "$_t1" in ''|*[!0-9]*) _t1=0 ;; esac
     [ $((_t1 - _t0)) -gt 20 ] && sd_warn boot "service 阶段重建耗时 $((_t1 - _t0))s，可能撞上开机超时"
 elif [ "$_pfs_state" = safe ]; then
     sd_info boot "安全模式：覆盖层维持上次状态，不重建、不补挂"
-elif ! sd_mounts_alive; then
-    sd_info boot "覆盖层未生效，补充挂载"
-    sd_mount_overrides
+else
+    # 用三态而不是 alive/no：部分挂载（8 个只挂上 3 个）以前算「已生效」，补挂就永远不会发生。
+    qc_overrides_state >/dev/null
+    case "$_qc_ov_state" in
+        yes) ;;
+        partial) sd_warn boot "覆盖层只挂上一部分（${_qc_mnt_hit}/${_qc_mnt_all}，${_qc_mnt_why:-?}），补挂"
+                 sd_mount_overrides ;;
+        *)       sd_info boot "覆盖层未生效（${_qc_mnt_why:-?}），补充挂载"
+                 sd_mount_overrides ;;
+    esac
 fi
 
 sd_apply_state
@@ -342,7 +345,6 @@ if [ -d "$SD_RUN/daemon.lock" ] || [ -f "$SD_RUN/daemon.pid" ]; then
 fi
 
 # 覆盖文件不会重启已经起来的进程：跑的是旧代码就让它让位。
-# 这条必须在「守护已在运行，跳过」之前 —— 那句话正是旧代码得以继续跑的挡箭牌。
 sd_daemon_ver_chk
 
 if sd_daemon_pid >/dev/null; then
@@ -351,6 +353,12 @@ else
     if sd_daemon_launch; then
         sd_info boot "守护已拉起 pid=$(sd_daemon_pid 2>/dev/null)"
     else
-        sd_warn boot "守护拉起失败，请查看日志"
+        # 开机头几十秒系统极忙，daemon 有时要 20 秒才被调度到。
+        sleep 8
+        if sd_daemon_pid >/dev/null; then
+            sd_info boot "守护延迟拉起 pid=$(sd_daemon_pid 2>/dev/null)"
+        else
+            sd_warn boot "守护拉起失败，请查看日志"
+        fi
     fi
 fi

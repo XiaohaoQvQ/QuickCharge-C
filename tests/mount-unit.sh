@@ -1,6 +1,5 @@
 #!/bin/sh
-# 挂载存活判定单元测试：/proc/mounts 看不到时用内容比对兜底
-# 用法：sh tests/mount-unit.sh
+# 挂载存活判定单元测试：/proc/mounts 看不到时用内容比对兜底用法：sh tests/mount-unit.sh
 set -u
 BASE=/tmp/qcm
 ROOT=$BASE/root
@@ -28,9 +27,10 @@ alive() {
 }
 
 echo "[1] 目标文件内容与改写版一致（跨 namespace 看不到挂载）"
+# 3.2.0 起不再拿「内容相同」当挂载证据：上一轮挂载残留、用户手改、模块更新后文件被换成本地副本，三种情况内容都一致，但没有一条是真挂载。
 setup
 printf 'rewritten\n' >"$ROOT/vendor/etc/a.xml"
-chk "判定为已生效" "$(alive | tail -1)" "rc=0"
+chk "内容相同不再当已生效" "$(alive | tail -1)" "rc=1"
 
 echo "[2] 目标文件仍是原始内容"
 setup

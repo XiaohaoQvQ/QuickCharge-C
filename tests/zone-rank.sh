@@ -1,6 +1,5 @@
 #!/bin/sh
-# 电池温区优选单元测试：batt-therm 是连接器侧，不能当电芯用
-# 用法：sh tests/zone-rank.sh
+# 电池温区优选单元测试：batt-therm 是连接器侧，不能当电芯用用法：sh tests/zone-rank.sh
 set -u
 BASE=/tmp/qcz
 ROOT=$BASE/zt
@@ -36,9 +35,7 @@ pick_temp() {
            sd_sentinel_temp_v "$_sd_rv" && printf "%s" "$_sd_rv"' 2>/dev/null
 }
 
-# 输出：电池真实温度。生产代码（面板、batt 命令）走的就是这条，只认
-# power_supply，跟温区类型无关 —— 原来那条"连接器高 8℃ 就取电量计"的
-# 容差逻辑随 sd_batt_best_v 一起删了，这里测的是真正在跑的路。
+# 输出：电池真实温度。
 pick_real() {
     SD_DATA=$BASE/data SD_PS=$BASE/ps SD_ZONE_GLOB="$ROOT/thermal_zone*" MODDIR=$MOD \
     sh -c '. "$MODDIR/lib/qc.sh"; sd_batt_real_v && printf "%s" "$_sd_rv"' 2>/dev/null
@@ -56,6 +53,31 @@ setup
 mkz thermal_zone1 batt-therm 48000
 chk "温区仍是 batt-therm" "$(pick_zone)" "thermal_zone1 batt-therm"
 chk "真实温度仍取电量计 34℃" "$(pick_real)" "34"
+
+echo "[3] 关 core 时不能把还开着的 noncore 一起拔掉（两者清单重叠）"
+reapply() {
+    rm -f "$BASE/data/reapply.out"
+    SD_DATA=$BASE/data MODDIR=$MOD sh -c '
+        . "$MODDIR/lib/qc.sh"
+        # 函数内部把 apply 的输出重定向掉了，只能落到文件里看
+        sd_spoof_apply() { printf "%s=%s " "$1" "$2" >>"$SD_DATA/reapply.out"; }
+        sd_state_get() { case "$1" in core_temp) printf 50 ;; noncore_temp) printf 45 ;; *) printf "%s" "$2" ;; esac; }
+        _sd_spoof_reapply_others "$1"' _ "$1" 2>/dev/null
+    cat "$BASE/data/reapply.out" 2>/dev/null
+}
+setup
+chk "关 core 后 noncore 被重挂" "$(reapply core)" "noncore=45 "
+chk "关 noncore 后 core 被重挂" "$(reapply noncore)" "core=50 "
+reapply_off() {
+    rm -f "$BASE/data/r3.out"
+    SD_DATA=$BASE/data MODDIR=$MOD sh -c '
+        . "$MODDIR/lib/qc.sh"
+        sd_spoof_apply() { printf "%s " "$1" >>"$SD_DATA/r3.out"; }
+        sd_state_get() { printf "%s" "$2"; }
+        _sd_spoof_reapply_others "$1"' _ "$1" 2>/dev/null
+    cat "$BASE/data/r3.out" 2>/dev/null
+}
+chk "两个都关时不做多余挂载" "$(reapply_off core)" ""
 
 echo
 echo "结果：通过 $PASS，失败 $FAIL"

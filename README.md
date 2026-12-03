@@ -1,6 +1,6 @@
 # qcmon — QuickCharge 的 C 语言守护进程
 
-用 C 重写的 QuickCharge 温控与充电守护。功能与 shell 版（`lib/qc.sh`）等价，
+用 C 重写的 QuickCharge 温控与充电守护。功能与 shell 版（`lib/`）等价，
 把每轮循环的进程创建从 41 次降到 **0** 次，每 tick 从 9.4 ms 降到 **0.14 ms**。
 
 > shell 版见模块主仓库：[QuickCharge](https://github.com/XiaohaoQvQ/QuickCharge)
@@ -67,7 +67,7 @@ int t = read_int_file(path);
 
 ## 3. 功能覆盖
 
-2.9.44 起与 shell 版全量对齐，不再有“开机执行一次、之后不跟随”的缺口。当前版本 `3.1.18-c`。与 shell 版 `3.1.18` 的差别只在守护实现：shell 版跑 `lib/qc.sh` 解释执行，C 版跑静态二进制；业务逻辑（配置改写、温度伪装、亮屏接管、cool_down）两侧同源同测试。
+2.9.44 起与 shell 版全量对齐，不再有“开机执行一次、之后不跟随”的缺口。当前版本 `3.2.22-c`。与 shell 版 `3.2.22` 的差别只在守护实现：shell 版跑 `lib/` 里的脚本解释执行，C 版跑静态二进制；业务逻辑（配置改写、温度伪装、亮屏接管、cool_down）两侧同源同测试。
 
 **温度**
 - 温区扫描与分类（core / noncore / battery / shell / gpu / 兜底）
@@ -177,6 +177,15 @@ sh tests/c-test.sh "/usr/bin/qemu-aarch64-static ./bin/qcmon"
 
 测试全部在临时目录里做 bind mount，不触碰真实 `/sys`。
 
+C 版与 shell 版共用同一套测试；shell 侧的单元、回归与仿真也在这里跑：
+
+```sh
+sh tests/tdd.sh quick     # 3 秒：语法 + 单元 + 回归
+sh tests/tdd.sh affected  # 按 git diff 挑套件
+sh tests/tdd.sh full      # 全量：再加仿真与跨仓预检
+sh tests/preflight.sh --full --self
+```
+
 ---
 
 ## 7. 调试命令
@@ -243,11 +252,11 @@ sh tests/c-test.sh "/usr/bin/qemu-aarch64-static ./bin/qcmon"
 
 ```
 quickcharge/
-├── src/qcmon.c            C 守护源码（2869 行，单文件）
-├── build-qcmon.sh         交叉编译脚本（24 行）
-├── tests/c-test.sh        105 项冒烟测试（671 行）
+├── src/qcmon.c            C 守护源码（2853 行，单文件）
+├── build-qcmon.sh         交叉编译脚本（20 行）
+├── tests/c-test.sh        105 项冒烟测试（654 行）
 ├── bin/qcmon              arm64 静态二进制（713 KB）
-├── lib/qc.sh              shell 版核心库（4121 行，C 版的对照实现）
+├── lib/qc.sh              shell 版核心库（75 行，聚合入口；实现按域拆在 lib/core、lib/feat、lib/thermal 等）
 ├── service.sh             启动入口，检测 bin/qcmon 决定走哪条路径
 ├── action.sh              控制入口：CLI + 交互菜单
 ├── customize.sh           安装：设备检测、生成覆盖层、初始化参数
@@ -257,7 +266,7 @@ quickcharge/
 └── module.prop
 ```
 
-`lib/qc.sh` 与 `src/qcmon.c` 是同一套策略的两种实现。读其中一份再看另一份，
+`lib/` 与 `src/qcmon.c` 是同一套策略的两种实现。读其中一份再看另一份，
 比读任何文档都快。
 
 ---
@@ -266,16 +275,16 @@ quickcharge/
 
 | 仓库 | 当前版本 | 包名 | versionCode |
 |---|---|---|---|
-| [QuickCharge](https://github.com/XiaohaoQvQ/QuickCharge)（shell） | `3.1.18` | `QuickCharge-v3.1.18.zip` | 3011801 |
-| [QuickCharge-C](https://github.com/XiaohaoQvQ/QuickCharge-C)（C 守护） | `3.1.18-c` | `QuickCharge-v3.1.18-c.zip` | 3011800 |
+| [QuickCharge](https://github.com/XiaohaoQvQ/QuickCharge)（shell） | `3.2.22` | `QuickCharge-v3.2.22.zip` | 3022201 |
+| [QuickCharge-C](https://github.com/XiaohaoQvQ/QuickCharge-C)（C 守护） | `3.2.22-c` | `QuickCharge-v3.2.22-c.zip` | 3022200 |
 
 发行版标题统一为「产品全名 + 版本号」，不带摘要：
 
 ```
-Quick Charge v3.1.18-c
+Quick Charge v3.2.22-c
 ```
 
-tag 为 `3.1.18-c`（与标题一致，去掉产品名）。C 版 versionCode 固定在偶数序列，shell 版为奇数序列，
+tag 为 `3.2.22-c`（与标题一致，去掉产品名）。C 版 versionCode 固定在偶数序列，shell 版为奇数序列，
 两者互不覆盖，可以先 shell 后 C 反复换刷。
 
 3.0 起版本固定三段 `主.次.修订`，修订到 100 进一位（`3.0.100` 之后是 `3.1.0`）；
@@ -286,6 +295,7 @@ tag 为 `3.1.18-c`（与标题一致，去掉产品名）。C 版 versionCode �
 | `3.1.10` | `3011001` | `3011000` |
 | `3.1.18` | `3011801` | `3011800` |
 | `3.2.0` | `3020001` | `3020000` |
+| `3.2.22` | `3022201` | `3022200` |
 
 这套编码从 `3.1.10` 起用，更早的号（`3.1.0` = `301001`、`3.1.9` = `301901`）是历史编码，
 不回溯改写，但都小于 `3011001`。`tests/preflight.sh` 两仓同源，会由 `version` 反算一遍，写错直接红。
@@ -301,9 +311,9 @@ updateJson=https://github.com/XiaohaoQvQ/QuickCharge-C/releases/latest/download/
 
 ```json
 {
-  "version": "3.1.18-c",
-  "versionCode": 3011800,
-  "zipUrl": "https://github.com/XiaohaoQvQ/QuickCharge-C/releases/download/3.1.18-c/QuickCharge-v3.1.18-c.zip",
+  "version": "3.2.22-c",
+  "versionCode": 3022200,
+  "zipUrl": "https://github.com/XiaohaoQvQ/QuickCharge-C/releases/download/3.2.22-c/QuickCharge-v3.2.22-c.zip",
   "changelog": "https://github.com/XiaohaoQvQ/QuickCharge-C/releases/latest/download/RELEASE.md"
 }
 ```
