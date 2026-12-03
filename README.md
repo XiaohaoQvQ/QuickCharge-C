@@ -76,8 +76,9 @@ int t = read_int_file(path);
 | UFCS / PPS 票值接管 | `lib/feat/ufcs.sh` | 阶段 2 已迁移（`ufcs`） |
 | 掉功率取证（2 秒一采，附 `vote=/fcc=/lease=`） | `sd_pwr_drop_watch` | 阶段 2 已迁移 |
 | 适配检查 | `sd_check` | 阶段 2 已迁移（`check`） |
-| 配置注入（overlayfs / XML 改写） | `lib/cfg/` | 阶段 3 待迁移 |
+| 配置注入（overlayfs / XML 改写 / NoMount 注入） | `lib/cfg/` | 阶段 3 已迁移（`cfg\|mount\|umount\|rebuild\|ovr`） |
 | 安装 / 卸载 / 面板 | `action.sh`、`webroot` | 阶段 4 待迁移 |
+| `cool_down` 写回（带复查与拉黑） | `sd_cool_tick` | 阶段 3 已迁移 |
 
 4 个 Magisk 入口（`customize.sh`、`post-fs-data.sh`、`service.sh`、`uninstall.sh`）
 只能留 shell，最终会缩成 `exec bin/qcmon …` 的 trampoline；其余逻辑全部进这一个二进制。
@@ -91,7 +92,7 @@ int t = read_int_file(path);
 - 真实温度只写遥测（面板显示用），不参与任何判断
 
 **限流**
-- 降流解除：`cool_down` 非 0 且实测 `|ibat| < 2.5A` 才写 0，已满速时不碰这个节点（**C 版仍是只读**，写入与复查在 shell 版 3.2.23 落地）
+- 降流解除：`cool_down` 非 0 且实测 `|ibat| < 2.5A`、功率 <15W、电池 <45℃ 才写 0；20 秒后功率没涨 2W 就还原并本次开机拉黑（与 shell 版同一套判据）
 - 单位自动换算（µA / mA），回写保留原始量级；报 mA 的机型不会把 3A 当成 3mA
 - 阶梯解锁：HAL 节点写 0，原值备份，不按温度撤销
 
@@ -173,7 +174,7 @@ aarch64-linux-gnu-gcc -Os -static -no-pie -s \
 
 ## 6. 测试
 
-`tests/c-test.sh` 在假 sysroot 上搭一套温区与电池节点，跑完整链路，共 **134 项**。
+`tests/c-test.sh` 在假 sysroot 上搭一套温区与电池节点，跑完整链路，共 **169 项**。
 x86 与 arm64（qemu 用户态）各跑一遍。
 
 ```sh
@@ -254,7 +255,7 @@ sh tests/preflight.sh --full --self
    shell 版一行报错还能继续跑下一轮。静态二进制没有 ASan，现场只能看日志。
 4. **不可审计是相对的**。源码在 `src/qcmon.c`，构建脚本在 `build-qcmon.sh`，
    但没有做 bit-for-bit 的可复现构建（`BuildID` 和路径会带差异）。
-5. **两套要同时维护**。功能改动需要写两遍，容易分叉。现在靠 134 项 c-test 双跑兜底。
+5. **两套要同时维护**。功能改动需要写两遍，容易分叉。现在靠 169 项 c-test 双跑兜底。
 6. **必须配合模块使用**。它读 `state.conf`、依赖模块的目录布局，不能单独跑。
 
 第 3 条是最实际的风险，也是 `service.sh` 保留 shell 回退的原因。
@@ -276,9 +277,9 @@ sh tests/preflight.sh --full --self
 
 ```
 quickcharge/
-├── src/qcmon.c            C 守护源码（4366 行，单文件）
+├── src/qcmon.c            C 守护源码（6231 行，单文件）
 ├── build-qcmon.sh         交叉编译脚本（20 行）
-├── tests/c-test.sh        134 项冒烟测试（740 行）
+├── tests/c-test.sh        169 项冒烟测试（845 行）
 ├── bin/qcmon              arm64 静态二进制（713 KB）
 ├── lib/qc.sh              shell 版核心库（75 行，聚合入口；实现按域拆在 lib/core、lib/feat、lib/thermal 等）
 ├── service.sh             启动入口，检测 bin/qcmon 决定走哪条路径
