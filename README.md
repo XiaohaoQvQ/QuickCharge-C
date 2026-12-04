@@ -59,7 +59,7 @@ int t = read_int_file(path);
 内核缺内存时会直接丢弃，需要时再从文件读回。真正属于进程的私有内存只有 96 KB，
 比 shell 版每个 fork 出来的子进程都少。
 
-**为什么包大 320 KB。** 二进制 713 KB 里，我们自己写的逻辑只占 42 KB，
+**为什么包大 360 KB。** 二进制 861 KB 里，我们自己写的逻辑只占几十 KB，
 其余基本是静态链接的 glibc（仅代码就 603 KB）。Android 用的是 bionic 而非 glibc，
 动态链接的 glibc 程序在手机上连解释器都找不到，只能静态链接。
 
@@ -155,7 +155,7 @@ su -c 'SD_SHELL_DAEMON=1 sh /data/adb/modules/quickcharge/service.sh'
 # Debian / Ubuntu
 sudo apt install gcc-aarch64-linux-gnu
 
-# 构建 arm64 静态二进制（strip 后 713 KB）
+# 构建 arm64 静态二进制（strip 后 861 KB）
 sh build-qcmon.sh arm64 bin/qcmon
 
 # 构建本机 x86 版本，用于跑测试
@@ -170,7 +170,7 @@ aarch64-linux-gnu-gcc -Os -static -no-pie -s \
     -o bin/qcmon src/qcmon.c
 ```
 
-`-static` 是必须的（bionic 不兼容），`-s` 只是为了去符号表减小体积（835 KB → 713 KB），
+`-static` 是必须的（bionic 不兼容），`-s` 只是为了去符号表减小体积（约 900 KB → 861 KB），
 去掉后功能完全一致，调试时反而建议保留符号。
 
 ---
