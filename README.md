@@ -294,7 +294,7 @@ shell 守护；`bin/qcmon` 无法执行时，入口会直接报错退出（不�
 
 ```
 quickcharge/
-├── src/qcmon.c            C 守护源码（8280 行，单文件，运行期唯一实现）
+├── src/qcmon.c            C 守护源码（8297 行，单文件，运行期唯一实现）
 ├── build-qcmon.sh         交叉编译脚本（20 行）
 ├── tests/c-test.sh        188 项冒烟测试（925 行）
 ├── tests/cli-test.sh      51 项 CLI 与阶段入口测试（213 行）
