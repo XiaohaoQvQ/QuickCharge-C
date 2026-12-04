@@ -67,7 +67,7 @@ int t = read_int_file(path);
 
 ## 3. 功能覆盖
 
-**迁移进度（分四阶段）**
+**迁移进度（四阶段已完成）**
 
 | 功能 | shell 版 | C 版 |
 |---|---|---|
@@ -77,11 +77,14 @@ int t = read_int_file(path);
 | 掉功率取证（2 秒一采，附 `vote=/fcc=/lease=`） | `sd_pwr_drop_watch` | 阶段 2 已迁移 |
 | 适配检查 | `sd_check` | 阶段 2 已迁移（`check`） |
 | 配置注入（overlayfs / XML 改写 / NoMount 注入） | `lib/cfg/` | 阶段 3 已迁移（`cfg\|mount\|umount\|rebuild\|ovr`） |
-| 安装 / 卸载 / 面板 | `action.sh`、`webroot` | 阶段 4 待迁移 |
 | `cool_down` 写回（带复查与拉黑） | `sd_cool_tick` | 阶段 3 已迁移 |
+| CLI 全集、面板 JSON、诊断 | `action.sh` | 阶段 4 已迁移（`json\|power\|temp\|core\|hz\|tiers\|diag\|menu` …） |
+| 安装 / 开机 / 卸载编排 | `customize.sh`、`post-fs-data.sh`、`service.sh`、`uninstall.sh` | 阶段 4 已迁移（`install\|post-fs-data\|service\|uninstall`） |
 
 4 个 Magisk 入口（`customize.sh`、`post-fs-data.sh`、`service.sh`、`uninstall.sh`）
-只能留 shell，最终会缩成 `exec bin/qcmon …` 的 trampoline；其余逻辑全部进这一个二进制。
+只能留 shell，现在都缩成了 `exec bin/qcmon …` 的 trampoline（`customize.sh` 因为被
+installer `source`，改为同步调用一次）。`action.sh` 同样只剩路径推导 + `exec`。
+运行期没有任何业务逻辑在 shell 里。
 
 **温度**
 - 温区扫描与分类（core / noncore / battery / shell / gpu / 兜底）
@@ -175,11 +178,13 @@ aarch64-linux-gnu-gcc -Os -static -no-pie -s \
 ## 6. 测试
 
 `tests/c-test.sh` 在假 sysroot 上搭一套温区与电池节点，跑完整链路，共 **175 项**。
+`tests/cli-test.sh` 覆盖 CLI 全集与四个阶段入口，共 **51 项**。
 x86 与 arm64（qemu 用户态）各跑一遍。
 
 ```sh
 # x86
 sh tests/c-test.sh /tmp/qcmon_x86
+sh tests/cli-test.sh /tmp/qcmon_x86
 
 # arm64，需要 qemu-user-static
 sh tests/c-test.sh "/usr/bin/qemu-aarch64-static ./bin/qcmon"
@@ -187,7 +192,9 @@ sh tests/c-test.sh "/usr/bin/qemu-aarch64-static ./bin/qcmon"
 
 覆盖内容：温区分类、恒定壳温上报、伪装生效与还原、遥测与心跳格式、
 `SIGUSR1` 后仍存活、高温继续伪装（不再熔断）、亮屏快充两路、限流单位换算、
-降流解除的电流闸、电池伪装不撤销、`off` 模式、单实例锁。
+降流解除的电流闸、电池伪装不撤销、`off` 模式、单实例锁；以及 `json`/`power`
+结构、全部设置类子命令、`install`/`post-fs-data`/`service`/`uninstall` 四阶段、
+安全模式与卸载还原。
 
 测试全部在临时目录里做 bind mount，不触碰真实 `/sys`。
 
@@ -219,13 +226,20 @@ sh tests/preflight.sh --full --self
 | `qcmon ufcs` | 协议判定依据与票值状态（是否接管、多少 mA） |
 | `qcmon set <键> <值>` | 写 `state.conf` 并给守护发 SIGHUP 重载 |
 | `qcmon log [e\|w\|boot\|daemon\|N]` | 日志过滤与取段，对应 `action.sh logs` |
+| `qcmon json` | 面板数据：39 个字段，键名与旧版 `action.sh json` 一致 |
+| `qcmon power` | 电流/电压/功率读数（JSON），对应 `action.sh power` |
+| `qcmon temp <off\|static\|charge> [℃]` | 温度模式，对应 `action.sh temp` |
+| `qcmon core <off\|20-100>` / `noncore` / `batt` | 分作用域伪装 |
+| `qcmon hz <60-185\|off> [soft\|hard]` | 刷新率与强制锁定 |
+| `qcmon tiers` / `probe` / `diag [秒] [间隔]` | 阶梯诊断 / 温区自检 / 现场采样 |
+| `qcmon install` / `post-fs-data` / `service` / `uninstall` | 四个 Magisk 阶段（由 trampoline 调用） |
 | `qcmon help` | 列出全部子命令 |
 
 正常运行时 `qcmon` 无参数即进入守护循环。
 
-`status`/`get`/`set`/`log` 是**迁移期新增的 applet**：同一个二进制按 `argv[1]`
-分发，输出与 shell 版逐字对齐（`tests/c-test.sh` 的 [22] 段做断言）。
-后续版本会把配置注入、诊断与安装器也收进来，最终 shell 只剩 4 个入口 trampoline。
+同一个二进制按 `argv[1]` 分发，输出与 shell 版逐字对齐（`tests/c-test.sh` 的 [22]
+段与 `tests/cli-test.sh` 做断言）。4 个 Magisk 入口与 `action.sh` 现在都只是
+`exec bin/qcmon …` 的壳。
 
 ---
 
@@ -255,10 +269,12 @@ sh tests/preflight.sh --full --self
    shell 版一行报错还能继续跑下一轮。静态二进制没有 ASan，现场只能看日志。
 4. **不可审计是相对的**。源码在 `src/qcmon.c`，构建脚本在 `build-qcmon.sh`，
    但没有做 bit-for-bit 的可复现构建（`BuildID` 和路径会带差异）。
-5. **两套要同时维护**。功能改动需要写两遍，容易分叉。现在靠 175 项 c-test 双跑兜底。
+5. **两套要同时维护**。功能改动需要写两遍，容易分叉。现在靠 175 项 c-test 与
+   51 项 cli-test 兜底。
 6. **必须配合模块使用**。它读 `state.conf`、依赖模块的目录布局，不能单独跑。
 
-第 3 条是最实际的风险，也是 `service.sh` 保留 shell 回退的原因。
+第 3 条是最实际的风险。3.2.23-c 起 shell 入口只剩 trampoline，没有可回退的
+shell 守护；`bin/qcmon` 无法执行时，入口会直接报错退出（不再静默降级）。
 
 ---
 
@@ -277,22 +293,24 @@ sh tests/preflight.sh --full --self
 
 ```
 quickcharge/
-├── src/qcmon.c            C 守护源码（6231 行，单文件）
+├── src/qcmon.c            C 源码（7978 行，单文件，运行期唯一实现）
 ├── build-qcmon.sh         交叉编译脚本（20 行）
 ├── tests/c-test.sh        175 项冒烟测试（854 行）
-├── bin/qcmon              arm64 静态二进制（713 KB）
-├── lib/qc.sh              shell 版核心库（75 行，聚合入口；实现按域拆在 lib/core、lib/feat、lib/thermal 等）
-├── service.sh             启动入口，检测 bin/qcmon 决定走哪条路径
-├── action.sh              控制入口：CLI + 交互菜单
-├── customize.sh           安装：设备检测、生成覆盖层、初始化参数
-├── post-fs-data.sh        开机早期：挂载覆盖层，OTA 后重建
-├── uninstall.sh           卸载：停守护、卸挂载、归零、清数据
+├── tests/cli-test.sh      51 项 CLI 与阶段入口测试（213 行）
+├── bin/qcmon              arm64 静态二进制
+├── lib/qc.sh              shell 参考实现（75 行聚合入口；运行期不再引用，供单测对照）
+├── service.sh             启动入口：21 行，exec qcmon service
+├── action.sh              控制入口：22 行，exec qcmon "$@"
+├── customize.sh           安装入口：28 行，保留 Magisk 变量 + 调用 qcmon install
+├── post-fs-data.sh        开机早期：21 行，exec qcmon post-fs-data
+├── uninstall.sh           卸载入口：37 行，exec qcmon uninstall
 ├── webroot/index.html     WebUI
 └── module.prop
 ```
 
-`lib/` 与 `src/qcmon.c` 是同一套策略的两种实现。读其中一份再看另一份，
-比读任何文档都快。
+`lib/` 与 `src/qcmon.c` 是同一套策略的两种实现。运行期只用 C；保留 shell 实现
+是因为 `chg-unit`/`cool-unit`/`state-unit`/`mount-unit`/`ufcs-unit` 直接
+`source lib/qc.sh` 验证策略，删掉会让这几个单测失去参照。
 
 ---
 

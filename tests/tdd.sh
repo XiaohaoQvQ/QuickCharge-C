@@ -247,7 +247,7 @@ cmd_full() {
         say "  FAIL 仿真（/tmp/qc-sim.log）"; tail -20 /tmp/qc-sim.log; return 1
     fi
     hr
-    say "[5/5] 发版预检（含 c-test）"
+    say "[5/5] 发版预检（含 c-test 与 cli-test）"
     if sh tests/preflight.sh --full --self >/tmp/qc-preflight.log 2>&1; then
         tail -1 /tmp/qc-preflight.log | sed 's/^/  /'
     else

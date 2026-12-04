@@ -1,33 +1,64 @@
-# Quick Charge v3.2.22-c
+# Quick Charge v3.2.23-c
 
-> 从 3.1.18-c 一跳到 3.2.22-c：3.2.0 ~ 3.2.22 的所有改动都在这一版里，业务逻辑与
-> shell 版 `3.2.22` 同源同测试，`src/qcmon.c` 两仓逐字节一致，`bin/qcmon` 按这版源码重编。
+> 迁移第四阶段：shell 只剩 5 个入口 trampoline，运行期逻辑全部在 `bin/qcmon`。
+> 业务行为与 shell 版 `3.2.23` 同源，版本号仍按奇偶分离（shell 3022301 / C 3022300），
+> 互不覆盖。
 
-## 与 shell 版对齐的部分
+## 这一版做了什么
 
-- **`lib/` 按域拆分**：`lib/qc.sh` 只剩 75 行聚合入口，实现在 `lib/core`、`lib/feat`、
-  `lib/plat`、`lib/thermal`、`lib/ui`。C 版对照读源码更方便了，行为不变。
-- **电流单位只判一次**：小读数（涓流 8mA）不再被当成 8A；判定为 mA 后锁存到
-  `data/cur.unit`，UFCS 票值的单位锁存到 `data/ufcs.unit`，重启后沿用。
-- **接管不再一抖就交还**：`force_active` 被抢时每拍重写、最多重夺 4 轮；协议抖动容忍
-  4 拍；票值 <800mA 退避 20 秒，读不到才退避 120 秒。插电瞬间票值 0 不再记退避。
-- **掉功率可追**：功率跌到前值一半以下时记一条事件，附 `vote=<force_val>/<force_active>
-  fcc=<值> lease=on|-`，用来区分是协议撤权还是 FCC 被压。
-- **面板温度是真实值**：电池温区被伪装时读电量计，其它温区读伪装前的备份。
-- **安装界面**：恢复安装完成后打开 QQ 群；去掉按关键词提示「可能冲突的模块」。
+前三个阶段把守护热路径、UFCS、配置注入搬进了 C，但 `action.sh`（673 行）、
+`customize.sh`（215 行）、`post-fs-data.sh`（132 行）、`service.sh`（364 行）、
+`uninstall.sh`（194 行）仍是完整 shell 实现——开机和安装阶段仍要 fork 上百次。
+这一版把它们全部收编：
 
-## C 侧
+| 原来的脚本 | 现在的入口 | C 侧实现 |
+|---|---|---|
+| `customize.sh` | 28 行，保留 Magisk 变量 + 一次调用 | `qcmon install`：机型/依赖检查、默认值、defrev 迁移、覆盖层生成、NoMount 镜像、Q 群 |
+| `post-fs-data.sh` | 21 行 `exec` | `qcmon post-fs-data`：boot 计数、安全模式、指纹判定、生成/挂载、`phase.pfs` 逐段落痕 |
+| `service.sh` | 21 行 `exec` | `qcmon service`：日志归属判定、pfs 状态检查、状态恢复、拉起守护、等 `boot_completed` |
+| `uninstall.sh` | 37 行 `exec` | `qcmon uninstall`：停守护、卸挂载、撤 UFCS 票、还原 cool_down/阶梯限流/刷新率/屏幕参数、删数据目录 |
+| `action.sh` | 22 行 `exec` | 全部 CLI 子命令 |
 
-`src/qcmon.c` 同步到 2853 行，`channel=c` 校验、`SD_TZ` 时区、NoMount 判活等原有逻辑未动。
-`tests/c-test.sh` 654 行、105 项冒烟测试全过；`tests/` 与 shell 仓逐字节一致，可直接跑
-仿真与回归。
+> `customize.sh` 是被 Magisk installer `source` 的，不能 `exec`（会把安装器进程换掉），
+> 所以它保留 `SKIPMOUNT/POSTFSDATA/LATESTARTSERVICE` 三个变量和一次同步调用。
+
+## 新增 applet
+
+```
+qcmon json / power / status / check / probe / zones / tiers / diag / env
+qcmon temp / shell / base / core / noncore / batt
+qcmon unlock / cool / ufcs / hz / hzguard / pscale / cells / level
+qcmon mount / umount / rebuild / overrides / cfg / restart / reboot-safe / reset
+qcmon get / set / log / snap / chg / sensor / menu / once / bench
+qcmon install / post-fs-data / service / uninstall
+```
+
+`json` 输出 39 个字段，键名与旧版 `action.sh json` 完全一致，WebUI 无需改动；
+`power` 输出 `ma/mv/w/wr/status/cap/temp/cells/cells_src/src/plat`。
+
+## 与 shell 版的行为差异
+
+1. **安装期输出**用 `printf` 代替 Magisk 的 `ui_print`，内容相同；不支持机型时
+   打印原因并返回 1。
+2. **依赖检查**用 `command -v mount/umount/sed/awk`，与 shell 版一致。
+3. **卸载**的还原顺序固定为：停守护 → 卸挂载 → 清 emul_temp → 撤票 → 清伪装目录
+   → 还原刷新率/帧率 → `cool_down` → 阶梯限流 → 屏幕参数 → 删数据目录。
+   每一项都只在「值仍是我们写的」时还原，驱动自己改过的不覆盖。
 
 ## 验证
 
-跨仓预检全绿（两仓源码/测试逐字节一致、二进制特征串、版本号自洽、文档数字一致）。
-单元测试合计 **190 项**（与 shell 版同源同数），回归 89 项，c-test 117 项，仿真 697 项。
+- `tests/c-test.sh`：175 项，全过。
+- `tests/cli-test.sh`（新增）：51 项，覆盖 CLI 全集、JSON 结构、四个阶段入口、
+  安全模式与卸载还原。
+- 单元测试：185 项（`chg-unit` 77、`cool-unit` 28、`state-unit` 18、`mount-unit` 4、
+  `zone-rank` 7、`ufcs-unit` 51）。
+- `tests/preflight.sh --full`：全绿（含实跑 c-test 与 cli-test）。
 
-## 安装
+## 升级说明
 
-覆盖安装即可，配置不丢。从 shell 版换刷本版会直接替换守护进程，反之亦然；两仓
-versionCode 奇偶分离，不会互降级。更新后重启一次。
+覆盖安装即可。从 3.2.22-c 升级时 `state.conf` 不动；`defrev` 已经是 6，不会重复迁移。
+安装完成后重启一次，`post-fs-data` 会按新二进制重挂覆盖层。
+
+`lib/` 目录仍随包发布，但运行期不再被任何入口引用——保留它是为了单测对照
+（`chg-unit`/`cool-unit` 等直接 `source lib/qc.sh` 验证策略）。删掉它不会影响功能，
+但会让这几个单测失去参照实现。
