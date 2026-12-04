@@ -192,13 +192,13 @@ chk "接管后仍是 µA 量级" "$(run 'sd_uf_tick; v=$(cat "$SD_VOTABLE/UFCS_C
 
 echo "[9] 接线：守护分片、面板只读、命令可用"
 grep -q 'feat/ufcs.sh' "$SRC/lib/qc.sh" && ok "qc.sh 加载 ufcs" || bad "qc.sh 没加载"
-grep -q 'sd_uf_tick' "$SRC/service.sh" && ok "守护调用 tick" || bad "守护没调用"
-grep -q 'sd_uf_recover' "$SRC/service.sh" && ok "开机复位接管" || bad "没有复位"
-grep -q 'sd_uf_release "守护退出"' "$SRC/service.sh" && ok "退出时撤票" || bad "退出不撤票"
+grep -q 'uf_tick();' "$SRC/src/qcmon.c" && ok "守护调用 tick" || bad "守护没调用"
+grep -q 'uf_recover();' "$SRC/src/qcmon.c" && ok "开机复位接管" || bad "没有复位"
+grep -q 'uf_release("守护退出")' "$SRC/src/qcmon.c" && ok "退出时撤票" || bad "退出不撤票"
 grep -q 'id="ufV"' "$SRC/webroot/index.html" && ok "面板有提流状态" || bad "面板没有状态"
 grep -q 'id="ufBtn"\|id="ufOn"' "$SRC/webroot/index.html" && bad "不该有开关" || ok "没有开关"
-grep -q '"proto":"%s"' "$SRC/action.sh" && ok "check 输出协议" || bad "没输出协议"
-grep -q 'ufcs mv <4000-4600>' "$SRC/action.sh" && ok "命令行有 ufcs" || bad "命令行没有"
+grep -q 'json_str(g_proto' "$SRC/src/qcmon.c" && ok "check 输出协议" || bad "没输出协议"
+grep -q 'ufcs \[on|off|mv N|t N\]' "$SRC/src/qcmon.c" && ok "命令行有 ufcs" || bad "命令行没有"
 
 echo
 echo "结果：通过 $PASS，失败 $FAIL"

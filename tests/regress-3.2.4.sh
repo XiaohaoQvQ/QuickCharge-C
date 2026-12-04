@@ -175,9 +175,9 @@ ck "安全模式：守护兜底不尝试" 0 "$(awk '{print $2}' "$SD_RUN/mw.stat
 ckhasnt "安全模式：没有挂载动作" "覆盖层已自动补挂" "$(cat "$SD_DATA/log.txt" 2>/dev/null)"
 
 # 6. 入口接线（静态）
-ck "service.sh 守护循环调了 sd_mount_watch" 1 "$(grep -c 'sd_mount_watch' "$SRC/service.sh" 2>/dev/null)"
-ck "service.sh 不再用 mounts.list 当兜底闸门" 0 "$(grep -c '_mnt_n' "$SRC/service.sh" 2>/dev/null)"
-ck "post-fs-data 按文件数判空" 1 "$(grep -c 'sd_ovr_file_count' "$SRC/post-fs-data.sh" 2>/dev/null)"
+ck "守护循环调了 mount_watch" 1 "$(grep -c 'mount_watch();' "$SRC/src/qcmon.c" 2>/dev/null)"
+ck "兜底不再用 mounts.list 当闸门" 0 "$(grep -c '_mnt_n' "$SRC/src/qcmon.c" 2>/dev/null)"
+ck "post-fs-data 按文件数判空" 1 "$(grep -c '覆盖层为空(0 个文件)' "$SRC/src/qcmon.c" 2>/dev/null)"
 ck "env 行带产物数（phase=ok 也可能是 0）" 1 "$(grep -c '产物=\$_ovn' "$SRC/lib/ui/report.sh" 2>/dev/null)"
 
 # 7. env 行现场

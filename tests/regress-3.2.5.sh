@@ -145,7 +145,7 @@ rm -f "$SD_RUN/mw.hold"
 NM_VER_RC=0
 
 # 6. 入口仍然接着兜底
-ckhas "入口：service 调 sd_mount_watch" "sd_mount_watch" "$(cat "$MOD/service.sh")"
+ckhas "入口：C 守护调 mount_watch" "mount_watch();" "$(cat "$SRC/src/qcmon.c")"
 
 printf '\n通过 %s，失败 %s\n' "$ok" "$bad"
 [ "$bad" -eq 0 ]

@@ -50,8 +50,8 @@ qcmon install / post-fs-data / service / uninstall
 - `tests/c-test.sh`：175 项，全过。
 - `tests/cli-test.sh`（新增）：51 项，覆盖 CLI 全集、JSON 结构、四个阶段入口、
   安全模式与卸载还原。
-- 单元测试：185 项（`chg-unit` 77、`cool-unit` 28、`state-unit` 18、`mount-unit` 4、
-  `zone-rank` 7、`ufcs-unit` 51）。
+- 单元测试：190 项（`chg-unit` 77、`cool-unit` 28、`state-unit` 18、`mount-unit` 4、
+  `zone-rank` 7、`ufcs-unit` 56）。
 - `tests/preflight.sh --full`：全绿（含实跑 c-test 与 cli-test）。
 
 ## 升级说明
