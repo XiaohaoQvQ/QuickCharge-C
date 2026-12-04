@@ -1,57 +1,52 @@
-# Quick Charge v3.2.24-c
+# 3.2.25-c
 
-> 与 shell 版 `3.2.24` 同源：新增电池电压红线。版本号仍按奇偶分离
-> （shell 3022401 / C 3022400），互不覆盖。
+> 与 shell 版 `3.2.25` 同源。版本号仍按奇偶分离（shell 3022501 / C 3022500），互不覆盖。
 
-## 这一版做了什么
+这一版来自一份外部代码审查，逐条核实后修掉 6 个 major 里成立的 5 个，外加一批 minor。
+C 守护是运行期唯一实现，下面每条都直接落在 `src/qcmon.c`。
 
-补上模块唯一缺的不可逆保护：电池过压。前几版都在"让系统别降速"和"把电流往上顶"，
-但没有任何一条逻辑看电池电压。温度有红线（45℃ 不写 `cool_down`、UFCS 超温交还），
-电压没有。
+## 最要紧的一条：改设置会把守护杀掉
 
-| 项 | 值 |
+`daemon_kick()` 用 `SIGHUP` 通知守护重载，而信号表把 `SIGHUP` 注册成了 `on_term`。
+`set_temp()` 末尾还会调 `ensure_daemon()`，它对运行中的守护做的正是 `daemon_kick()`。于是：
+
+1. `shell_emul(t)` 写入新伪装
+2. `ensure_daemon()` → SIGHUP → 守护退出
+3. `restore_all()` 把刚写进去的伪装还原
+
+实测 `set` 之后守护进程消失，日志写「守护已停止」，重载次数 0。现在 SIGHUP 与 USR1
+同为 `on_usr1`，改完配置下一拍 `conf_load()` 生效，守护不动。
+
+## 其余修复
+
+| 项 | 说明 |
 |---|---|
-| 软线 | `ovp_mv` 默认 4575 mV，连两拍触发 |
-| 硬线 | 4610 mV，单拍立即触发 |
-| 重新武装 | 回落到 ≤4200 mV |
-| 解锁 | 拔线（`usb/online=0`） |
-| 采样 | 2 秒切片，与 `pwr_drop_watch` 同节奏 |
+| 充电判定单位 | `chg_current` 返回 µA（bcc×1000、`ua_norm`），阈值却写成 `-300` 并注释「单位 mA」；插线停充时会误判，改 `-300000` |
+| 电池温区伪装 | 新增 `charge_batt_spoof()`：充电时压到 `min(壳温, 34)`，真值 ≥42℃ 撤销。`batt_sp_guard()` 在 charge 模式早退，不再和它抢 |
+| FCC 候选表 | `curr_prepare()` 与 shell 逐条对齐：MTK 5 条在前，补 `bcc_current` / `bcc_max` / `charge_control_limit` / `normal_current_now` 与 oplus、virtual 三条；`scr_fcc_node()` 前缀补 bcc 系。实测只有 `bcc_max` 的机型从「没找到可写的电流节点」变为正常选中 |
+| 模块目录检查 | 主循环每拍检查 `module.prop` 是否还在，手动 `rm -rf` 后自行退出 |
+| 配置重载 | `conf_load()` 先把配置重置为默认值再读文件，`state.conf` 不存在时不再沿用旧值 |
+| 面板非六档 | 设 60 / 96Hz 这类档位时显示「锁 X Hz」，滑块禁用并给出口，不再谎报「不调节」 |
 
-阈值比单芯。2S 整包按 `cells_mode` 折算后再比。
+## minor
 
-## 触发后只做两件事
+- `state_set` 按文件实际大小分配（上限 256KB），不再固定 8KB 截断
+- `/proc/shell-temp` 探测 idx / name / plain 三种格式，整块写入
+- `screen_sample` 的 `fb_blank` 每拍重读，不再首次判暗后永久息屏
+- 新增 `hz_boot()`：守护启动时比对 `peak_refresh_rate`，被系统重置就补写
+- 电压红线 `ovp_mv` 的 6000mV 边界改为 `>=`（双芯恰好 6000 时按整包折算）
+- `scr_learn` 门槛 500 → 2500mA
+- `cool_down` 归因日志带电池温度与壳温
+- 面板：CPU 滑块上限 100、关掉伪装再开回到上次值、汇总改纯文本、探测超时 3s、采样失败有提示
 
-1. `uf_release("电压红线")`：撤 UFCS/PPS 电流票
-2. `cool_restore()`：还原 `cool_down` 原值
+## 测试
 
-然后写 `run/ovp.hold` 锁存到拔线。锁存期间 `uf_tick()` 与 `cool_tick()` 开头直接返回——
-撤了票又马上重夺，等于红线没拉。
-
-**不写 `CHG_DISABLE`。** 那是停充，属于原厂的职责。原厂 CV 在 4.45~4.50V 就开始收流，
-真到 4.575V 说明上限是被抬开的（票值、阶梯末档、或我们自己），撤掉抬它的那只手就够了。
-自己再补一个停充会和驱动状态机打架，拔线后还可能留下锁存。
-
-## 代码位置
-
-| 位置 | 改动 |
-|---|---|
-| `src/qcmon.c` | 新增 `ovp_mv()` / `ovp_fire()` / `ovp_tick()`；2 秒切片接入；`uf_tick`/`cool_tick` 加锁存闸；`ovp` applet；`status` 新行；`help` 新行 |
-| `lib/feat/charge.sh` | 参考实现同步（`sd_ovp_tick`） |
-| `lib/feat/ufcs.sh` | 锁存期间不接管 |
-| `lib/core/state.sh` | 新增 `ovp_guard` / `ovp_mv` 两个键 |
-| `tests/ovp-unit.sh` | 新增，20 项 |
-| `tests/c-test.sh` | 新增 [26] 段 7 项 |
-
-## 验证
-
-- `tests/c-test.sh` 182 项（原 175 + 7），x86 与 arm64（qemu）双跑
+- `tests/c-test.sh` **188 项**，x86 与 arm64（qemu）双跑。新增 [27] 设置后守护存活、
+  [28] 电池温区伪装与 42℃ 交还、[29] bcc 机型选节点
 - `tests/cli-test.sh` 51 项
-- 单元合计 210 项（`ovp-unit` 20、`chg-unit` 77、`cool-unit` 28、`state-unit` 18、`mount-unit` 4、`zone-rank` 7、`ufcs-unit` 56）
-- `tests/regress-3.2.3/4/5` 全过
-- `preflight --full` 全绿，两仓 `src/qcmon.c`、`lib/`、测试文件逐字节一致
+- 单元 210 项（`chg-unit` 77、`cool-unit` 28、`ovp-unit` 20、`state-unit` 18、
+  `mount-unit` 4、`zone-rank` 7、`ufcs-unit` 56）、回归 89 项
+- `preflight --full` 全绿
 
-## 与 op13-cvchg 的差异
-
-它用内核 kprobe 直接改投票与阶梯末档，控制精度高，但锁死一款机型和一个内核版本区间。
-这一版走的是纯用户态：只在检测到异常时**退出干预**，不做任何"再试一次"的优化。
-不加载 `.ko`，不绑内核符号，OTA 后不需要重新验证偏移。
+卸载路径这次也复核过：C 仓 `uninstall.sh` 是 trampoline，`app_uninstall()` 第一步
+`daemon_stop()` 会按 pid 文件 TERM → 等 3 秒 → KILL，不存在「卸载后 qcmon 还在跑」。

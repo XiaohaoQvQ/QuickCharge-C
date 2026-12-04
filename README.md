@@ -177,7 +177,7 @@ aarch64-linux-gnu-gcc -Os -static -no-pie -s \
 
 ## 6. 测试
 
-`tests/c-test.sh` 在假 sysroot 上搭一套温区与电池节点，跑完整链路，共 **182 项**。
+`tests/c-test.sh` 在假 sysroot 上搭一套温区与电池节点，跑完整链路，共 **188 项**。
 `tests/cli-test.sh` 覆盖 CLI 全集与四个阶段入口，共 **51 项**。
 x86 与 arm64（qemu 用户态）各跑一遍。
 
@@ -270,7 +270,7 @@ sh tests/preflight.sh --full --self
    shell 版一行报错还能继续跑下一轮。静态二进制没有 ASan，现场只能看日志。
 4. **不可审计是相对的**。源码在 `src/qcmon.c`，构建脚本在 `build-qcmon.sh`，
    但没有做 bit-for-bit 的可复现构建（`BuildID` 和路径会带差异）。
-5. **两套要同时维护**。功能改动需要写两遍，容易分叉。现在靠 182 项 c-test 与
+5. **两套要同时维护**。功能改动需要写两遍，容易分叉。现在靠 188 项 c-test 与
    51 项 cli-test 兜底。
 6. **必须配合模块使用**。它读 `state.conf`、依赖模块的目录布局，不能单独跑。
 
@@ -294,9 +294,9 @@ shell 守护；`bin/qcmon` 无法执行时，入口会直接报错退出（不�
 
 ```
 quickcharge/
-├── src/qcmon.c            C 守护源码（8119 行，单文件，运行期唯一实现）
+├── src/qcmon.c            C 守护源码（8280 行，单文件，运行期唯一实现）
 ├── build-qcmon.sh         交叉编译脚本（20 行）
-├── tests/c-test.sh        182 项冒烟测试（883 行）
+├── tests/c-test.sh        188 项冒烟测试（925 行）
 ├── tests/cli-test.sh      51 项 CLI 与阶段入口测试（213 行）
 ├── bin/qcmon              arm64 静态二进制
 ├── lib/qc.sh              shell 版核心库（75 行，聚合入口；运行期不再引用，供单测对照）
