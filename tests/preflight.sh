@@ -49,8 +49,12 @@ same "$A/tests/preflight.sh" "$B/tests/preflight.sh" "tests/preflight.sh 逐字�
 same "$A/tests/sim/run.sh" "$B/tests/sim/run.sh" "tests/sim/run.sh 逐字节一致"
 # WebUI 两仓同源。
 same "$A/webroot/index.html" "$B/webroot/index.html" "webroot/index.html 逐字节一致"
-for f in lib/qc.sh customize.sh post-fs-data.sh action.sh service.sh; do
-    same "$A/$f" "$B/$f" "$f 一致"
+same "$A/tests/cli-test.sh" "$B/tests/cli-test.sh" "tests/cli-test.sh 逐字节一致"
+# 入口脚本按 channel 分工，内容本来就不同：shell 仓是完整实现，C 仓是 trampoline。
+# 只核对 lib/qc.sh（策略参照）与各自的存在性。
+same "$A/lib/qc.sh" "$B/lib/qc.sh" "lib/qc.sh 逐字节一致"
+for f in customize.sh post-fs-data.sh action.sh service.sh uninstall.sh; do
+    if [ -f "$A/$f" ] && [ -f "$B/$f" ]; then ok "$f 两仓都在"; else bad "$f 有一仓缺失"; fi
 done
 else
 echo "[1] 跨仓比对跳过：单仓自检，或 C 仓尚未迁移到分层结构"

@@ -293,12 +293,12 @@ shell 守护；`bin/qcmon` 无法执行时，入口会直接报错退出（不�
 
 ```
 quickcharge/
-├── src/qcmon.c            C 源码（7978 行，单文件，运行期唯一实现）
+├── src/qcmon.c            C 守护源码（7978 行，单文件，运行期唯一实现）
 ├── build-qcmon.sh         交叉编译脚本（20 行）
 ├── tests/c-test.sh        175 项冒烟测试（854 行）
 ├── tests/cli-test.sh      51 项 CLI 与阶段入口测试（213 行）
 ├── bin/qcmon              arm64 静态二进制
-├── lib/qc.sh              shell 参考实现（75 行聚合入口；运行期不再引用，供单测对照）
+├── lib/qc.sh              shell 版核心库（75 行，聚合入口；运行期不再引用，供单测对照）
 ├── service.sh             启动入口：21 行，exec qcmon service
 ├── action.sh              控制入口：22 行，exec qcmon "$@"
 ├── customize.sh           安装入口：28 行，保留 Magisk 变量 + 调用 qcmon install
