@@ -10,11 +10,11 @@ VER=$(sed -n 's/^version=//p' module.prop 2>/dev/null | head -1 | sed 's/-c$//')
 DEF="-DQC_VER=\"$VER\""
 
 if [ "$1" = x86 ]; then
-    gcc -O2 -static -no-pie -Wall -Wextra -Wno-format-truncation $DEF -o "$OUT" src/qcmon.c
+    gcc -O2 -static -no-pie -Wall -Wextra -Wno-format-truncation $DEF -o "$OUT" src/*.c
 else
     # 体积优先：-Os；静态链接不依赖 bionic 版本，Android 8~16 通用
     aarch64-linux-gnu-gcc -Os -static -no-pie -s -Wall -Wextra \
-        -Wno-format-truncation $DEF -o "$OUT" src/qcmon.c
+        -Wno-format-truncation $DEF -o "$OUT" src/*.c
 fi
 echo "-> $OUT ($VER)"
 ls -l "$OUT"

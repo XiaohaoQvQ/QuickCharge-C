@@ -1,28 +1,53 @@
-# 3.2.26-c
+# 3.3.0-c
 
-> 与 shell 版 `3.2.26` 对齐。版本号仍按奇偶分离（shell 3022601 / C 3022600），互不覆盖。
+这一版不修功能，改交付形态：**C 版从「守护进程 + shell 回退」变成单一主程序。**
 
-## 这一版 C 侧没有功能改动
+## 包内不再有第二套实现
 
-3.2.25-c 已经修完审查报告里的全部问题。这次 shell 版发现并修掉了一个开机时序缺陷，
-C 版**本来就没有这个问题**：
+3.2.x 的包里同时躺着 `bin/qcmon` 和 `lib/`（6100 行 shell）。运行期早就只走 C，
+但 `lib/` 仍然随包发布，体积、审计面、误读风险都白白留着。3.3.0 起：
 
-- shell `service.sh` 在**拉起守护之前**等 `boot_completed`，60 秒超时直接 `exit 0`，
-  慢开机机型（老 MTK + 大量自启）整段跳过，守护不启动
-- C 的 `app_service()` 是**先拉起守护**，再用 `boot_completed` 决定要不要写
-  `boot.count`（`qcmon.c:7665`），超时只是不写计数，守护照常运行
+- 包内**没有 `lib/`**，也没有任何业务脚本
+- 5 个 Shell 文件全部是 trampoline：`action.sh` 22 行、`customize.sh` 28 行、
+  `post-fs-data.sh` 21 行、`service.sh` 21 行、`uninstall.sh` 37 行
+- 它们只做两件事：推导模块路径、`exec bin/qcmon <阶段>`
+- 唯一的例外是 `customize.sh`：它被 Magisk 安装器 `source`，`exec` 会换掉安装器进程，
+  所以这里用同步调用
 
-所以这一版只是把版本号对齐，二进制与 3.2.25-c 功能一致。装了 3.2.25-c 的可以不动；
-想保持两仓版本一致就升上来。
+## 源码拆成 19 个文件
 
-## shell 侧 3.2.26 修了什么
+原来是 8297 行单文件。现在：
 
-- `sd_wait_boot 60` 超时后不再 `exit 0`，改为记一条 W 后继续走启动流程
-- 未拿到 `boot_completed` 时不写 `boot.count`：那是安全模式的成功计数，
-  不能替一次没完成的启动销账
+| | |
+|---|---|
+| `src/qcmon.h` | 宏、`zone_t` / `conf_t`、102 个全局状态、282 个函数原型 |
+| `src/core.c` `config.c` `thermal.c` `battery.c` `charge.c` | 热路径 |
+| `src/sensor.c` `hz.c` `daemon.c` `probe.c` `ufcs.c` `ovp.c` | 传感、刷新率、主循环、识别、提流、红线 |
+| `src/cli.c` `cfg.c` `lifecycle.c` `panel.c` `install.c` `main.c` `globals.c` | 命令、覆盖层、阶段入口、面板、安装、分发 |
+
+仍编译成**一个**静态二进制（`gcc src/*.c`），产物与 3.2.26-c 逐字节等价的行为
+由 188 项 c-test 验证。
+
+## 测试跟着换轨
+
+| | 之前 | 现在 |
+|---|---|---|
+| 主门禁 | shell 单测 210 + 回归 89 + 仿真 697 | **c-test 188 + cli-test 51 + matrix 8** |
+| 机型覆盖 | 仿真里的 sysfs 矩阵 | `tests/matrix.sh`：qcom bcc / MTK / 双芯 / 只有 shell-temp |
+| 旧实现 | 仓库根 `lib/` | `tests/legacy/`，仅参照，不进包不进 CI |
+
+`sh tests/tdd.sh quick` 从「3 秒 shell 单测」变成「30 秒编译 + 三套 C 测试」。
+慢一点，但测的是真正会跑的那份代码。
 
 ## 验证
 
-- `tests/c-test.sh` 188 项、`tests/cli-test.sh` 51 项，x86 与 arm64 双跑
-- 单元 210、回归 89、仿真 PASS=697
-- `preflight --full` 全绿（新增「boot 超时不退出」断言）
+- `tests/c-test.sh` 188 项，x86 与 arm64（qemu）双跑
+- `tests/cli-test.sh` 51 项
+- `tests/matrix.sh` 8 项
+- `preflight --full` 全绿
+- 拆分前后同一套用例全部通过，没有行为变化
+
+## 升级
+
+直接覆盖安装。3.2.x 的 `state.conf` 全部兼容，不需要迁移。
+装完可以 `ls /data/adb/modules/quickcharge` 确认：`lib/` 已经不在了。

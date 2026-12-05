@@ -1,75 +1,46 @@
 # 测试与 TDD 工作流
 
-发版前跑 `preflight --full` 是两道门里最后那道；写代码时需要的是秒级反馈。
-所以验证拆成三层，最快的那层必须在一次呼吸内跑完。
+3.3.0 起运行期只有 `bin/qcmon` 一份实现，门禁也只剩一层：**编译 + 三套 C 测试**。
+没有 shell 单测，也没有跨实现对照——旧的那套在 `tests/legacy/`，仅作策略参照。
 
-## 三层门禁
+## 两层门禁
 
 | 层 | 命令 | 耗时 | 什么时候跑 | 跑什么 |
 |---|---|---|---|---|
-| 快 | `sh tests/tdd.sh quick` | ~3 s | 每改一次代码 | 语法、6 个单测、3 个回归 |
-| 准 | `sh tests/tdd.sh affected` | 1–30 s | 提交前 | 只跑 `git diff` 命中的套件 |
-| 全 | `sh tests/tdd.sh full` | ~4 min | 发版前 | quick + 仿真 680 条 + `preflight --full` |
+| 快 | `sh tests/tdd.sh quick` | ~30 s | 每次改代码 | 入口语法 + x86 编译 + c-test 188 + cli-test 51 + matrix 8 |
+| 全 | `sh tests/tdd.sh full` | ~3 min | 发版前 | quick + arm64 构建 + arm64 c-test + `preflight --full` |
 
-快层红了就停。全量只在发版时跑，避免「改一行等四分钟」把节奏磨没。
+快层红了就停。全量只在发版时跑。
 
 ## 红-绿-重构
 
 ```sh
-sh tests/tdd.sh new nm-health-timeout      # 1. 建骨架（t_red 占位）
-sh tests/tdd.sh red nm-health-timeout      # 2. 换真断言，确认它确实红
-# 3. 写实现
-sh tests/tdd.sh green nm-health-timeout    # 4. 单条转绿
-sh tests/tdd.sh quick                      # 5. 确认没把别处弄红
+# 1. 先在 c-test 里加断言（会红）
+sh tests/c-test.sh /tmp/qcmon_x86   # 确认失败的是预期那条
+# 2. 改 src/ 下的实现
+sh tests/tdd.sh quick               # 3. 全绿
 ```
 
-`red` 有两道反向保护：用例本来就绿 → 报「第一步应该是红」；`TDD_FILTER` 零命中 →
-报错，不允许「零条通过」被当成绿。
+`tests/c-test.sh` 按 `[N] 段落` 组织，新增行为就加一段，段号顺序递增。
 
-## 断言 API（`tests/lib/case.sh`）
+## 三套测试的分工
 
-| 函数 | 说明 |
-|---|---|
-| `t_case 名字` | 分节，同时是过滤单位 |
-| `t_eq 描述 期望 实际` | 字符串相等 |
-| `t_ne` / `t_has` / `t_hasnt` | 不等 / 包含 / 不包含 |
-| `t_rc 描述 期望 实际` | 返回码 |
-| `t_red 描述` | 标记「还未实现」 |
-| `t_skip 描述` | 跳过（平台相关） |
-| `t_done` | 收尾；有失败 → 1，过滤没命中 → 2 |
+| 套件 | 管什么 | 不管什么 |
+|---|---|---|
+| `c-test.sh` | 守护热路径：温区、伪装、壳温、cool_down、UFCS、OVP、安装/卸载 | 命令输出格式 |
+| `cli-test.sh` | 全部 applet：`status` / `set` / `json` / 四阶段 / 卸载还原 | 热路径时序 |
+| `matrix.sh` | 机型差异：qcom bcc、MTK 输入侧、双芯、只有 shell-temp | 业务逻辑 |
 
-新用例放 `tests/cases/`，一个文件一个关注点，不依赖执行顺序。
+三者都直接跑二进制，不依赖 lib。
 
-## 改动 → 套件映射
+## 发版预检
 
-`tdd.sh affected` 按这张表选测试，拿不准回落 `quick`。
+`preflight.sh` 检查的是「机器能查的东西」：
 
-| 改动 | 套件 |
-|---|---|
-| `lib/cfg/mount.sh` | mount-unit、regress-3.2.3/4/5 |
-| `lib/cfg/transform.sh` | regress-3.2.3/4 |
-| `lib/core/*` | mount-unit、state-unit |
-| `lib/feat/charge.sh` | chg-unit |
-| `lib/feat/ufcs.sh` | ufcs-unit |
-| `lib/plat/*` | zone-rank、cool-unit、ufcs-unit |
-| `lib/thermal/*` | cool-unit、zone-rank |
-| `lib/ui/report.sh` | regress-3.2.4/5 |
-| 入口 trampoline（`service.sh` 等 5 个） | regress-3.2.3/4/5（只查存在与接线） |
-| `src/qcmon.c` | `tests/c-test.sh` + `tests/cli-test.sh`（需编译） |
+- 必需文件、入口是否仍是 trampoline（≤60 行且调 qcmon）
+- 源码结构：SIGHUP 必须是重载、`charge_batt_spoof` 在、bcc 候选在、无熔断残留
+- 版本号自洽：`module.prop` ↔ `update.json` ↔ `zipUrl` 的 tag
+- `--full` 实跑 x86 与 arm64，核对 README 写的用例数
 
-## 旧测试怎么处理
-
-`regress-3.2.x.sh`、`*-unit.sh`、`sim/run.sh` 不改写成 TDD 风格 —— 它们是
-**characterization tests**：钉住已经发生过的 bug。价值在断言，不在写法。
-新功能与新边界走 `tests/cases/`。
-
-仿真 680 条是系统级真相，跑一次两分钟，放 full 层。
-
-## 不要做的事
-
-- **红了改断言。** 断言是需求，改它迁就实现等于删需求。
-- **只跑 green 不跑 quick。** 单条绿不代表没把别处弄红。
-- **把 `t_red` 留在提交里。**
-- **依赖宿主状态。** uptime、时区、`/tmp` 残留、网络都不该进断言。state-unit 曾在
-  开发机绿、CI 红：「300 秒前的心跳」用了真实 `/proc/uptime`，runner 刚启动只有几秒。
-  现在时钟固定成 `QC_TEST_UPTIME`。
+`tests/legacy/` 下的脚本不再进 CI，路径也不保证还能跑——它们记录的是
+3.2.x 的 shell 实现，用来对照「同一个策略在两边怎么写」。
