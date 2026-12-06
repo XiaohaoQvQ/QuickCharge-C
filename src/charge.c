@@ -590,8 +590,18 @@ void cool_tick(void)
     if (cur == g_cool_logged) return;
     if (cur > 0) {
         int bt = batt_temp_ps();
-        log_msg("I", "charge", "cool_down=%d（亮屏降流档位，电池 %d℃ 壳温 %s）",
-                cur, bt >= 0 ? bt : -1, g_tl_out[0] ? g_tl_out : "-");
+        long ia = chg_current();
+        if (ia < 0) ia = -ia;
+        /* cool_down>0 但电流已经 >2.5A：本机这个节点不是「限流档位」。
+         * 一加 13T（OPD2413）实测 cool=10 对应 43W、cool=0 对应 18W，负相关。
+         * 此时说「亮屏降流档位」会把排查带偏，也不再按档位去写 0。 */
+        if (ia >= 2500000)
+            log_msg("I", "charge",
+                    "cool_down=%d（电池 %d℃ 电流 %ldmA，未见限流；本机该节点语义与预期不同）",
+                    cur, bt >= 0 ? bt : -1, ia / 1000);
+        else
+            log_msg("I", "charge", "cool_down=%d（亮屏降流档位，电池 %d℃ 壳温 %s）",
+                    cur, bt >= 0 ? bt : -1, g_tl_out[0] ? g_tl_out : "-");
     } else {
         log_msg("I", "charge", "cool_down=0（当前没被降流）");
     }

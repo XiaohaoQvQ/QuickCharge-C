@@ -435,7 +435,7 @@ daemon_start
 sleep 12
 daemon_stop
 tail -n +$((n1 + 1)) "$BASE/data/log.txt" >"$BASE/seg.txt"
-cnt=$(grep -ac 'cool_down=3（亮屏降流档位' "$BASE/seg.txt")
+cnt=$(grep -ac '\[charge\] cool_down=3（' "$BASE/seg.txt")
 chk "守护跑两轮只记一次（同档位）" "$cnt" "1"
 
 # 复查：写入 20 秒后功率没起来就还原并本次开机拉黑
