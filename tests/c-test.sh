@@ -920,6 +920,20 @@ case "$_out" in
     *)         bad "限流没找到 bcc_max：$_out" ;;
 esac
 
+# 30. static 模式的 batt_spoof 也要有真值熔断（以前只有 charge 模式有）
+echo "[30] static 模式电池伪装真值熔断"
+setup; state static 25; screen_on
+printf 'batt_spoof=30\n' >>"$BASE/data/state.conf"
+printf '3000000\n' >"$ROOT/sys/class/power_supply/battery/constant_charge_current_max"
+: >"$(z thermal_zone0)/emul_temp"; chmod 644 "$(z thermal_zone0)/emul_temp"
+printf '38000\n' >"$ROOT/sys/class/power_supply/battery/temp"
+daemon_start; sleep 4
+has "38℃ 仍伪装" "伪装 batt → 30℃" "$BASE/data/log.txt"
+printf '43000\n' >"$ROOT/sys/class/power_supply/battery/temp"
+sleep 5
+has "43℃ 交还原厂" "撤销电池温区伪装（交还原厂）" "$BASE/data/log.txt"
+daemon_stop
+
 echo
 echo "结果：通过 $PASS，失败 $FAIL"
 [ "$FAIL" -eq 0 ]

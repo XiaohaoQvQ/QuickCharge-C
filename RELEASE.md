@@ -1,53 +1,58 @@
-# 3.3.0-c
+# 3.3.1-c
 
-这一版不修功能，改交付形态：**C 版从「守护进程 + shell 回退」变成单一主程序。**
+## 这一版修的是「温度乱跳」
 
-## 包内不再有第二套实现
+一份 3.2.26 的日志（realme RMX3850 / qcom pineapple）：
 
-3.2.x 的包里同时躺着 `bin/qcmon` 和 `lib/`（6100 行 shell）。运行期早就只走 C，
-但 `lib/` 仍然随包发布，体积、审计面、误读风险都白白留着。3.3.0 起：
+```
+22:41:28  8.62V  -8430mA  35.4W  44℃
+22:42:20  7.82V   -768mA   3.0W  45℃
+22:42:47  9.00V  -8873mA  37.6W  46℃
+22:43:26  7.80V   -670mA   2.6W  45℃
+```
 
-- 包内**没有 `lib/`**，也没有任何业务脚本
-- 5 个 Shell 文件全部是 trampoline：`action.sh` 22 行、`customize.sh` 28 行、
-  `post-fs-data.sh` 21 行、`service.sh` 21 行、`uninstall.sh` 37 行
-- 它们只做两件事：推导模块路径、`exec bin/qcmon <阶段>`
-- 唯一的例外是 `customize.sh`：它被 Magisk 安装器 `source`，`exec` 会换掉安装器进程，
-  所以这里用同步调用
+功率在 0↔38W 之间每 13 秒来回一次，电池温度跟着在 45↔46 跳。
+模块的写入值从头到尾是恒定的 `shell=31℃ / batt=30℃`，一次没变——跳的不是写入。
 
-## 源码拆成 19 个文件
+机制：`batt_spoof=30` 把电池温区压成 30℃，系统认为不热、不降流；
+真实电芯已经 45~46℃，**硬件保护自己反复拉闸**。断电 → 温度降 1℃ → 恢复充电 → 又到 46℃。
 
-原来是 8297 行单文件。现在：
+## 修复
 
-| | |
-|---|---|
-| `src/qcmon.h` | 宏、`zone_t` / `conf_t`、102 个全局状态、282 个函数原型 |
-| `src/core.c` `config.c` `thermal.c` `battery.c` `charge.c` | 热路径 |
-| `src/sensor.c` `hz.c` `daemon.c` `probe.c` `ufcs.c` `ovp.c` | 传感、刷新率、主循环、识别、提流、红线 |
-| `src/cli.c` `cfg.c` `lifecycle.c` `panel.c` `install.c` `main.c` `globals.c` | 命令、覆盖层、阶段入口、面板、安装、分发 |
+`static` 模式的电池伪装补上 42℃ 真值熔断，与 `charge` 模式一致：
 
-仍编译成**一个**静态二进制（`gcc src/*.c`），产物与 3.2.26-c 逐字节等价的行为
-由 188 项 c-test 验证。
+```c
+int real = batt_temp_ps();
+if (real >= BATT_SPOOF_STOP) {
+    if (g_batt_sp_on) {
+        batt_sp_off();
+        log_msg("W", "thermal", "电池真实温度 %d℃ ≥ 42℃，撤销电池温区伪装（交还原厂）", ...);
+    }
+    return;
+}
+```
 
-## 测试跟着换轨
+这条熔断 3.2.25 只加在 charge 模式，static 模式一直写着「不看真实温度，满速优先」。
+代价就是上面那段：系统不降流，硬件替它降。
 
-| | 之前 | 现在 |
-|---|---|---|
-| 主门禁 | shell 单测 210 + 回归 89 + 仿真 697 | **c-test 188 + cli-test 51 + matrix 8** |
-| 机型覆盖 | 仿真里的 sysfs 矩阵 | `tests/matrix.sh`：qcom bcc / MTK / 双芯 / 只有 shell-temp |
-| 旧实现 | 仓库根 `lib/` | `tests/legacy/`，仅参照，不进包不进 CI |
+## 附带修掉一处日志误导
 
-`sh tests/tdd.sh quick` 从「3 秒 shell 单测」变成「30 秒编译 + 三套 C 测试」。
-慢一点，但测的是真正会跑的那份代码。
+`[env] sentinel=thermal_zone64 type=battery temp=30℃` —— 这里读的是伪装值。
+哨兵正好落在被伪装的电池温区上，`sd_sentinel_temp_v` 直接读 `temp`，拿到的是自己写进去的 30℃。
+现在改走 `sd_zone_real_v`：伪装中的电池读电量计，日志里会显示真实温度。
 
-## 验证
+这条只影响日志（面板的 `real` 早就走遥测缓存，一直是对的），但排查时很容易被它带偏。
 
-- `tests/c-test.sh` 188 项，x86 与 arm64（qemu）双跑
-- `tests/cli-test.sh` 51 项
-- `tests/matrix.sh` 8 项
-- `preflight --full` 全绿
-- 拆分前后同一套用例全部通过，没有行为变化
+## 测试
 
-## 升级
+- `tests/c-test.sh` **190 项**（新增 [30]：static 模式 38℃ 仍伪装、43℃ 交还原厂）
+- `tests/cli-test.sh` 51 项、`tests/matrix.sh` 8 项
+- x86 与 arm64 双跑，`preflight --full` 全绿
 
-直接覆盖安装。3.2.x 的 `state.conf` 全部兼容，不需要迁移。
-装完可以 `ls /data/adb/modules/quickcharge` 确认：`lib/` 已经不在了。
+## 升级后
+
+如果电池真的到了 42℃ 以上，日志里会出现
+`电池真实温度 43℃ ≥ 42℃，撤销电池温区伪装（交还原厂）`，
+随后系统按真实温度降流，功率会稳定在较低的一档，不再来回跳。
+
+想更快可以物理降温；想稳定就把 `batt_spoof` 关掉——那条路本来就是拿温度换功率。

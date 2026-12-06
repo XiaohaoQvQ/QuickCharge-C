@@ -403,6 +403,10 @@ void batt_sp_off(void)
     g_batt_sp_last = 0;
 }
 
+/* 电池温区伪装的上限与真值熔断线 */
+#define BATT_SPOOF_MAX  34
+#define BATT_SPOOF_STOP 42
+
 void batt_sp_guard(void)
 {
     /* charge 模式由 charge_batt_spoof 自己管电池温区（真到 42℃ 交还原厂），
@@ -417,7 +421,23 @@ void batt_sp_guard(void)
     if (want < 20 || want > 45) { batt_sp_off(); return; }
     if (!strcmp(g_c.temp_mode, "off")) { batt_sp_off(); return; }
 
-    /* 不看真实温度：开着就一直伪装，满速优先 */
+    /* 真实到 42℃ 就交还。以前这里写着「不看真实温度，满速优先」，代价是
+     * 45~46℃ 仍把温区压成 30℃：系统以为不热、不降流，硬件保护自己反复拉闸，
+     * 功率在 0↔38W 来回、温度在 45↔46 跳。charge 模式早就有这条熔断，static 漏了。 */
+    {
+        int real = batt_temp_ps();
+        if (real >= BATT_SPOOF_STOP) {
+            if (g_batt_sp_on) {
+                batt_sp_off();
+                log_msg("W", "thermal",
+                        "电池真实温度 %d℃ ≥ %d℃，撤销电池温区伪装（交还原厂）",
+                        real, BATT_SPOOF_STOP);
+            }
+            return;
+        }
+    }
+
+    /* 真值没到熔断线：开着就一直伪装，满速优先 */
     if (want == g_batt_sp_last && g_batt_sp_on) return;
     if (spoof_apply(SC_BATT, want, 1) == 0) {
         g_batt_sp_last = want;
@@ -429,9 +449,6 @@ void batt_sp_guard(void)
  * cool_down 的触发源是电池温区，驱动只在屏幕状态变化时重算档位；电池看起来
  * 一直是 44℃，亮屏那一下必然被压。这里压住源头，比事后写 cool_down 更省事。
  * 真到 42℃ 就交还原厂——那说明确实该降流，替它解降流只会更热。 */
-#define BATT_SPOOF_MAX  34
-#define BATT_SPOOF_STOP 42
-
 void charge_batt_spoof(int shell_out)
 {
     int real = batt_temp_ps();
