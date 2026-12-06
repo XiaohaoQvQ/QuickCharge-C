@@ -403,9 +403,12 @@ void batt_sp_off(void)
     g_batt_sp_last = 0;
 }
 
-/* 电池温区伪装的上限与真值熔断线 */
-#define BATT_SPOOF_MAX  34
-#define BATT_SPOOF_STOP 42
+/* 电池温区伪装的上限与真值熔断线。
+ * charge 模式 42℃：边充边玩到这个温度，继续伪装只会让硬件拉闸。
+ * static 模式 44℃：42℃ 太常见，一到就交还，系统立刻读到真值并弹「设备温度过高」。 */
+#define BATT_SPOOF_MAX       34
+#define BATT_SPOOF_STOP      42
+#define BATT_SPOOF_STOP_IDLE 44
 
 void batt_sp_guard(void)
 {
@@ -426,12 +429,12 @@ void batt_sp_guard(void)
      * 功率在 0↔38W 来回、温度在 45↔46 跳。charge 模式早就有这条熔断，static 漏了。 */
     {
         int real = batt_temp_ps();
-        if (real >= BATT_SPOOF_STOP) {
+        if (real >= BATT_SPOOF_STOP_IDLE) {
             if (g_batt_sp_on) {
                 batt_sp_off();
                 log_msg("W", "thermal",
                         "电池真实温度 %d℃ ≥ %d℃，撤销电池温区伪装（交还原厂）",
-                        real, BATT_SPOOF_STOP);
+                        real, BATT_SPOOF_STOP_IDLE);
             }
             return;
         }

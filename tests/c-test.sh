@@ -921,7 +921,7 @@ case "$_out" in
 esac
 
 # 30. static 模式的 batt_spoof 也要有真值熔断（以前只有 charge 模式有）
-echo "[30] static 模式电池伪装真值熔断"
+echo "[30] static 模式电池伪装真值熔断（44℃）"
 setup; state static 25; screen_on
 printf 'batt_spoof=30\n' >>"$BASE/data/state.conf"
 printf '3000000\n' >"$ROOT/sys/class/power_supply/battery/constant_charge_current_max"
@@ -931,7 +931,10 @@ daemon_start; sleep 4
 has "38℃ 仍伪装" "伪装 batt → 30℃" "$BASE/data/log.txt"
 printf '43000\n' >"$ROOT/sys/class/power_supply/battery/temp"
 sleep 5
-has "43℃ 交还原厂" "撤销电池温区伪装（交还原厂）" "$BASE/data/log.txt"
+chk "43℃ 仍在伪装（阈值 44）" "$(grep -c '撤销电池温区伪装' "$BASE/data/log.txt")" "0"
+printf '45000\n' >"$ROOT/sys/class/power_supply/battery/temp"
+sleep 5
+has "45℃ 交还原厂" "撤销电池温区伪装（交还原厂）" "$BASE/data/log.txt"
 daemon_stop
 
 echo
