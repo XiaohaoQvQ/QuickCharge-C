@@ -43,6 +43,7 @@ int main(int argc, char **argv)
         if (!strcmp(argv[1], "rebuild")) return app_rebuild_cmd();
         if (!strcmp(argv[1], "ovr") || !strcmp(argv[1], "overrides")) return app_ovr(argc, argv);
         if (!strcmp(argv[1], "ovp")) return app_ovp(argc, argv);
+        if (!strcmp(argv[1], "boost")) return app_boost(argc, argv);
         if (!strcmp(argv[1], "status")) { app_status(); return 0; }
         if (!strcmp(argv[1], "json")) { app_json(); return 0; }
         if (!strcmp(argv[1], "power")) return app_power();
@@ -222,6 +223,7 @@ int main(int argc, char **argv)
             uf_tick();
             pwr_drop_watch();
             ovp_tick();
+            boost_hold();
         }
         if (g_reload) {
             g_reload = 0;

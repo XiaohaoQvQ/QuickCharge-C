@@ -131,6 +131,12 @@ void paths_init(void)
     snprintf(g_fcc_norm, sizeof g_fcc_norm, "%s/fcc.norm", g_run);
     snprintf(g_unlock_orig, sizeof g_unlock_orig, "%s/unlock.orig", g_run);
     snprintf(g_ovp_hold, sizeof g_ovp_hold, "%s/ovp.hold", g_run);
+    snprintf(g_boost_tgt, sizeof g_boost_tgt, "%s/boost.tgt", g_run);
+    snprintf(g_boost_best, sizeof g_boost_best, "%s/boost.best", g_run);
+    snprintf(g_boost_pwr, sizeof g_boost_pwr, "%s/boost.pwr", g_run);
+    snprintf(g_boost_lock, sizeof g_boost_lock, "%s/boost.lock", g_run);
+    snprintf(g_boost_orig, sizeof g_boost_orig, "%s/boost.orig", g_run);
+    snprintf(g_boost_try, sizeof g_boost_try, "%s/boost.try", g_run);
     snprintf(g_spoof_flag, sizeof g_spoof_flag, "%s/spoof.pending", g_run);
     snprintf(g_sensor, sizeof g_sensor, "%s/sensor", g_run);
     snprintf(g_hb, sizeof g_hb, "%s/hb", g_run);
@@ -258,6 +264,7 @@ int loop_once(int *mode_changed)
     int charging = !strcmp(st, "Charging") || !strcmp(st, "Full");
 
     scr_tick();
+    boost_tick();
     cool_tick();
     unlock_tick();
     chg_snapshot(charging);

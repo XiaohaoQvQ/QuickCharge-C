@@ -1134,6 +1134,46 @@ int ovp_warn_mv(void)
     return v;
 }
 
+int app_boost(int argc, char **argv)
+{
+    const char *v = argc > 2 ? argv[2] : "";
+    char *e = NULL;
+    long n;
+
+    if (!*v || !strcmp(v, "on") || !strcmp(v, "1")) {
+        state_set("boost", "1");
+        state_set("boost_ma", "0");
+        g_c.boost = 1;
+        g_c.boost_ma = 0;
+        unlink(g_boost_lock);
+        unlink(g_boost_tgt);
+        printf("功率助推 -> 开启（自动爬坡）\n");
+        return 0;
+    }
+    if (!strcmp(v, "off") || !strcmp(v, "0")) {
+        state_set("boost", "0");
+        state_set("boost_ma", "0");
+        g_c.boost = 0;
+        g_c.boost_ma = 0;
+        /* 走完整复位：只删目标文件会把我们写进去的 FCC 留在节点上 */
+        boost_reset();
+        printf("功率助推 -> 关闭\n");
+        return 0;
+    }
+    n = strtol(v, &e, 10);
+    if (e == v || *e || n < 2500 || n > 12000) {
+        printf("用法: boost on|off|2500-12000\n");
+        return 1;
+    }
+    state_set("boost", "1");
+    state_set("boost_ma", v);
+    g_c.boost = 1;
+    g_c.boost_ma = (int)n;
+    unlink(g_boost_lock);
+    printf("功率助推 -> 固定 %ldmA（每 2 秒压一次，拔线交还）\n", n);
+    return 0;
+}
+
 int app_ovp(int argc, char **argv)
 {
     const char *v = argc > 2 ? argv[2] : "";

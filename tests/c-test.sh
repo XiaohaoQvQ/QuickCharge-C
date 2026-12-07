@@ -937,6 +937,38 @@ sleep 5
 chk "46℃ 仍不撤销（无真值上限）" "$(grep -c '撤销电池温区伪装' "$BASE/data/log.txt")" "0"
 daemon_stop
 
+# 31. 功率助推：12V 档只有 bcc_current 时也要能提流
+echo "[31] 功率助推"
+setup; state charge 30; screen_on
+# 模拟 RMX5200 这种只有 bcc 系节点的布局：删掉标准 FCC 节点
+rm -f "$ROOT/sys/class/power_supply/battery/constant_charge_current_max" \
+      "$ROOT/sys/class/power_supply/battery/constant_charge_current" \
+      "$ROOT/sys/class/power_supply/battery/current_max"
+printf '2400\n' >"$ROOT/sys/class/oplus_chg/battery/bcc_current"
+printf '4219000\n' >"$ROOT/sys/class/power_supply/battery/voltage_now"
+daemon_start; sleep 7
+chk "首档目标 3120mA（2400×1.3）" "$(val "$BASE/data/run/boost.tgt")" "3120"
+has "日志记起步" "功率助推：起步 2400mA → 3120mA" "$BASE/data/log.txt"
+# 驱动把 FCC 改回去，切片里的 boost_hold 应该补写
+printf '2400\n' >"$ROOT/sys/class/oplus_chg/battery/bcc_current"
+sleep 4
+chk "被改回后补写到 3120" "$(val "$ROOT/sys/class/oplus_chg/battery/bcc_current")" "3120"
+daemon_stop
+
+# 关掉开关：目标要清掉，节点还原
+setup; state charge 30; screen_on
+rm -f "$ROOT/sys/class/power_supply/battery/constant_charge_current_max" \
+      "$ROOT/sys/class/power_supply/battery/constant_charge_current" \
+      "$ROOT/sys/class/power_supply/battery/current_max"
+printf '2400\n' >"$ROOT/sys/class/oplus_chg/battery/bcc_current"
+daemon_start; sleep 6
+run boost off >/dev/null 2>&1
+sleep 3
+chk "关闭后清目标" "$([ -f "$BASE/data/run/boost.tgt" ] && echo yes || echo no)" "no"
+chk "关闭后节点还原 2400" "$(val "$ROOT/sys/class/oplus_chg/battery/bcc_current")" "2400"
+chk "status 有助推行" "$(run status 2>/dev/null | grep -c '功率助推')" "1"
+daemon_stop
+
 echo
 echo "结果：通过 $PASS，失败 $FAIL"
 [ "$FAIL" -eq 0 ]

@@ -420,6 +420,7 @@ void app_help(void)
     printf("  cool <on|off>              亮屏降流解锁（写 cool_down=0，没效果自动回退）\n");
     printf("  ufcs [on|off|mv N|t N]     UFCS / PPS 自动提流与目标电压/交还温度\n");
     printf("  ovp [on|off|4300-4650]     电压红线：单芯超阈值就撤票交还原厂\n");
+    printf("  boost [on|off|2500-12000]  功率助推：在驱动给的 FCC 上逐档加，不涨就回退\n");
     printf("  hz <60-185|off> [soft|hard] 设置刷新率；hard 额外锁定内容帧率匹配\n");
     printf("  hzguard <on|off>           开关强制锁定（档位不变，只切换力度）\n");
     printf("  pscale <50-200>            电流校准百分比\n");
@@ -505,6 +506,22 @@ void app_status(void)
             printf("电压红线  %dmV 连两拍 / 4610mV 单拍（撤票交还原厂，锁存到拔线）\n", w);
     } else {
         printf("电压红线  关闭\n");
+    }
+
+    if (g_c.boost) {
+        char bt[32] = "";
+        if (g_c.boost_ma > 0) {
+            printf("功率助推  开启 · 固定 %dmA\n", g_c.boost_ma);
+        } else if (read_line(g_boost_tgt, bt, sizeof bt) >= 0 && atoi(bt) > 0) {
+            if (f_exists(g_boost_lock))
+                printf("功率助推  开启 · 目标 %dmA（本轮已锁定）\n", atoi(bt));
+            else
+                printf("功率助推  开启 · 目标 %dmA（20 秒一档爬坡中）\n", atoi(bt));
+        } else {
+            printf("功率助推  开启（插电后自动起步）\n");
+        }
+    } else {
+        printf("功率助推  关闭\n");
     }
 
     if (real > -100) printf("温度哨兵  %s %d℃  [%s]\n", zone, real, src);

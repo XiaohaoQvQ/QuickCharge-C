@@ -69,6 +69,8 @@ typedef struct {
     int ufcs_t;           /* 交还温度 ℃（超过就撤票） */
     int ovp_guard;        /* 1=电压红线开着：超阈值就撤票交还原厂 */
     int ovp_mv;           /* 软线阈值，单芯 mV */
+    int boost;            /* 1=功率助推：在驱动给的 FCC 上逐档加 */
+    int boost_ma;         /* >0 时固定压到这个值，0=自动爬坡 */
     int overrides_off;    /* 1=配置改写关闭，不挂覆盖层 */
     int log_level;
     char hz[8];          /* "off" 或数值 */
@@ -124,6 +126,9 @@ extern char g_shellproc[MAXPATH];
 extern char g_scr_orig[320], g_scr_way[320], g_scr_fail[320], g_fcc_norm[320];
 extern char g_unlock_orig[320];
 extern char g_ovp_hold[320];
+extern char g_boost_tgt[320], g_boost_best[320], g_boost_pwr[320];
+extern char g_boost_lock[320], g_boost_orig[320], g_boost_try[320];
+extern long g_boost_at;
 extern char g_spoof_flag[320];
 extern char g_sensor[320];
 extern char g_hb[320];
@@ -354,6 +359,11 @@ int vband(long v);
 void vtxt(long v, char *out, size_t n);
 void pwr_drop_watch(void);
 int ovp_mv(void);
+int boost_on(void);
+void boost_reset(void);
+void boost_tick(void);
+void boost_hold(void);
+int app_boost(int argc, char **argv);
 void ovp_fire(int mv, int hard);
 void ovp_tick(void);
 void uf_state_write_line(char *out, size_t n);

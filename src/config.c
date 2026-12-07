@@ -17,6 +17,8 @@ void conf_defaults(void)
     g_c.ufcs_t = 42;
     g_c.ovp_guard = 1;
     g_c.ovp_mv = 4575;
+    g_c.boost = 1;
+    g_c.boost_ma = 0;
     /* 默认事件级：0 只留 E，日志面板会空得没法排查 */
     g_c.log_level = 2;
 }
@@ -66,6 +68,8 @@ void conf_load(void)
         else if (!strcmp(k, "ufcs_t")) g_c.ufcs_t = parse_i(v, 42);
         else if (!strcmp(k, "ovp_guard")) g_c.ovp_guard = parse_i(v, 1);
         else if (!strcmp(k, "ovp_mv")) g_c.ovp_mv = parse_i(v, 4575);
+        else if (!strcmp(k, "boost")) g_c.boost = parse_i(v, 1);
+        else if (!strcmp(k, "boost_ma")) g_c.boost_ma = parse_i(v, 0);
         else if (!strcmp(k, "log_level")) g_c.log_level = parse_i(v, 2);
         else if (!strcmp(k, "hz")) snprintf(g_c.hz, sizeof g_c.hz, "%s", v);
         else if (!strcmp(k, "hz_hard")) g_c.hz_hard = parse_i(v, 0);

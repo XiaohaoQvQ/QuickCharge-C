@@ -365,6 +365,17 @@ void scr_tick(void)
         return;
     }
 
+    /* 助推接管 FCC 时让位：两个都写同一个节点会互相踩，而助推的目标比「回息屏峰值」更高。
+     * 放在屏幕判断之前：助推不区分亮息屏，息屏充电同样要提流。 */
+    if (boost_on() && access(g_boost_tgt, F_OK) == 0) {
+        /* 只清自己的状态，不调 scr_release：那会把旧原值写回去，正好盖掉 boost 刚写的值 */
+        g_scr_on = 0;
+        g_scr_way_s[0] = 0;
+        unlink(g_scr_way);
+        logged[0] = 0;
+        return;
+    }
+
     if (!g_screen_on) {
         /* 息屏只学基准，不写任何节点：驱动在息屏边界会自己把 FCC 放到协议峰值，
          * 模块这时候回写等于替驱动踩刹车（2.9.73~3.0.4 的老 bug，实测 60W 掉 30W）。
@@ -416,6 +427,228 @@ void scr_tick(void)
                 write_str(g_scr_fail, "1\n");
             }
             break;
+    }
+}
+
+/* ---------------------------------------------------------------- 功率助推 */
+/*
+ * 电池侧 FCC 是驱动按温度/电压/SOC 算出来的结果：真实电芯一热，它就自己往下收，
+ * 而模块以前只在亮屏时把 FCC 顶回「息屏学到的峰值」——等于承认了驱动给的上限。
+ * boost 换一个思路：在当前值上主动加一档，20 秒后看电池侧实际功率涨没涨；
+ * 涨了继续加，没涨就退回上一档并锁定这次充电。
+ *
+ * 为什么用相对爬坡而不是查表给绝对值：同一台机器在 12V 固定档（36W 上限）和
+ * PPS 档（45W+ 上限）的余量完全不同，写死一个数总有一边会掉压重协商。
+ * 让功率自己说话，就不会超出充电器能力。
+ */
+
+int boost_on(void) { return g_c.boost == 1; }
+
+void boost_reset(void)
+{
+    unlink(g_boost_tgt);
+    unlink(g_boost_best);
+    unlink(g_boost_pwr);
+    unlink(g_boost_lock);
+    unlink(g_boost_try);
+    g_boost_at = 0;
+    /* 还原节点：拔线时驱动本来就会重算，这里只是别把我们的值留在 sysfs 里 */
+    FILE *f = fopen(g_boost_orig, "r");
+    if (f) {
+        char line[400];
+        while (fgets(line, sizeof line, f)) {
+            char *bar = strchr(line, '|');
+            if (!bar) continue;
+            *bar = 0;
+            char *val = bar + 1;
+            char *e = val + strlen(val);
+            while (e > val && (e[-1] == '\n' || e[-1] == '\r')) *--e = 0;
+            if (!line[0] || !val[0]) continue;
+            if (access(line, F_OK) != 0) continue;
+            write_str(line, val);
+        }
+        fclose(f);
+        unlink(g_boost_orig);
+    }
+}
+
+/* 电池侧功率，单位 0.1W。拿不到返回 -1，调用方跳过这一轮——
+ * 不能当 0 比，0 会被「功率掉了」误判成回退。 */
+static int boost_pwr_w(long *out)
+{
+    long v = 0;
+    if (ps_num("voltage_now", &v) != 0 || v <= 0) return -1;
+    v = uv_norm(v) / 1000;                 /* mV */
+    if (v < 2500) return -1;
+    long i = chg_current();                /* µA，带符号 */
+    if (i < 0) i = -i;
+    if (i < 100000) return -1;
+    /* mA × mV = µW；/100000 得 0.1W。先除再乘，避免 4.2e3 × 8e6 溢出 32 位。 */
+    *out = (i / 1000) * v / 100000;
+    return 0;
+}
+
+static void boost_mark_locked(const char *why)
+{
+    write_str(g_boost_lock, "1\n");
+    log_msg("I", "charge", "功率助推：%s", why);
+}
+
+void boost_tick(void)
+{
+    if (!boost_on()) {
+        if (f_exists(g_boost_tgt)) boost_reset();
+        return;
+    }
+    /* 温度模式关掉 = 用户不想让模块干预充电，boost 也一起停 */
+    if (!strcmp(g_c.temp_mode, "off")) {
+        if (f_exists(g_boost_tgt)) boost_reset();
+        return;
+    }
+    char st[32];
+    batt_status(st, sizeof st);
+    if (strcmp(st, "Charging")) { boost_reset(); return; }
+
+    /* 电压红线锁存期间不插手：这时候要最少干预 */
+    if (f_exists(g_ovp_hold)) return;
+
+    long now = (long)time(NULL);
+    if (now - g_boost_at < 20) return;
+    g_boost_at = now;
+
+    if (f_exists(g_boost_lock)) return;    /* 本轮已锁定，只保持 */
+
+    char fcc[MAXPATH];
+    if (scr_fcc_node(fcc, sizeof fcc) < 0) return;
+    int cur = 0;
+    if (scr_read_ma(fcc, &cur) < 0) return;
+    /* 门槛按「预充/涓流」定，不按「快充起步」定：12V 固定档的 FCC 本来就只有
+     * 2400mA 左右，用 2500 当门槛会把最该提的那一档直接排除。 */
+    if (cur < 800) return;
+
+    long pwr = 0;
+    if (boost_pwr_w(&pwr) < 0) return;
+
+    /* 手动指定目标：跳过爬坡，直接压住 */
+    if (g_c.boost_ma > 0) {
+        int tgt = g_c.boost_ma;
+        if (tgt > 12000) tgt = 12000;
+        char b[32] = "";
+        read_line(g_boost_tgt, b, sizeof b);
+        if (atoi(b) != tgt) {
+            char o[32];
+            snprintf(o, sizeof o, "%d\n", tgt);
+            write_str(g_boost_tgt, o);
+            log_msg("I", "charge", "功率助推：按设定压 %dmA（当前 %dmA，%ld.%ldW）",
+                    tgt, cur, pwr / 10, pwr % 10);
+        }
+        return;
+    }
+
+    char b[32] = "";
+    if (read_line(g_boost_tgt, b, sizeof b) < 0) {
+        /* 首档：+30%。这一档只是探路，不指望一步到位 */
+        int tgt = cur * 13 / 10;
+        if (tgt > 12000) tgt = 12000;
+        if (tgt <= cur) return;
+        char o[32];
+        snprintf(o, sizeof o, "%d\n", cur);  write_str(g_boost_best, o);
+        snprintf(o, sizeof o, "%ld\n", pwr); write_str(g_boost_pwr, o);
+        snprintf(o, sizeof o, "%d\n", tgt);  write_str(g_boost_tgt, o);
+        log_msg("I", "charge", "功率助推：起步 %dmA → %dmA（当前 %ld.%ldW）",
+                cur, tgt, pwr / 10, pwr % 10);
+        return;
+    }
+
+    int tgt = atoi(b);
+    if (tgt <= 0) return;
+    long prev = 0;
+    b[0] = 0;
+    read_line(g_boost_pwr, b, sizeof b);
+    prev = atol(b);
+
+    /* 涨 2W 以上才算这一档有效：1W 在采样噪声里 */
+    if (pwr >= prev + 20) {
+        char o[32];
+        snprintf(o, sizeof o, "%d\n", tgt);  write_str(g_boost_best, o);
+        snprintf(o, sizeof o, "%ld\n", pwr); write_str(g_boost_pwr, o);
+        int nt = tgt * 112 / 100;
+        if (nt > 12000) nt = 12000;
+        snprintf(o, sizeof o, "%d\n", nt);   write_str(g_boost_tgt, o);
+        log_msg("I", "charge", "功率助推：%ld.%ldW → %ld.%ldW，目标提到 %dmA",
+                prev / 10, prev % 10, pwr / 10, pwr % 10, nt);
+    } else {
+        int best = cur;
+        b[0] = 0;
+        if (read_line(g_boost_best, b, sizeof b) == 0 && atoi(b) > 0) best = atoi(b);
+        char o[32];
+        snprintf(o, sizeof o, "%d\n", best);
+        write_str(g_boost_tgt, o);
+        snprintf(o, sizeof o, "功率助推：%dmA 没换来功率（%ld.%ldW → %ld.%ldW），回退 %dmA 并锁定",
+                 tgt, prev / 10, prev % 10, pwr / 10, pwr % 10, best);
+        boost_mark_locked(o);
+    }
+}
+
+/* 保持：切片里每 2 秒补写一次。驱动按自己节拍重算 FCC，我们只比它快一点；
+ * 读回已经达到目标就不写，避免无意义的 sysfs 写。 */
+void boost_hold(void)
+{
+    if (!f_exists(g_boost_tgt)) return;
+    if (!boost_on()) return;
+
+    char b[32] = "";
+    if (read_line(g_boost_tgt, b, sizeof b) < 0) return;
+    int tgt = atoi(b);
+    if (tgt < 800) return;
+
+    char fcc[MAXPATH];
+    if (scr_fcc_node(fcc, sizeof fcc) < 0) return;
+    int cur = 0;
+    if (scr_read_ma(fcc, &cur) < 0) return;
+    if (cur >= tgt) return;
+
+    char raw[32] = "";
+    read_line(fcc, raw, sizeof raw);
+    if (access(g_boost_orig, F_OK) != 0) {
+        char line[400];
+        snprintf(line, sizeof line, "%s|%s\n", fcc, raw[0] ? raw : "0");
+        write_str(g_boost_orig, line);
+    }
+    int ua = atoi(raw) > 100000;
+    char w[32];
+    snprintf(w, sizeof w, "%d\n", ua ? tgt * 1000 : tgt);
+    int wr = write_str(fcc, w);
+    if (wr == 0) {
+        /* 内核可能按 bcc_max 截断：目标 3120、上限 3000 时读回 3000。
+         * 差距在 10% 内按截断处理，把目标收到实际值——否则每 2 秒白写一次。
+         * 掉回原值（差距大）是驱动重算，继续压，这才是 boost 要对抗的。 */
+        int back = 0;
+        if (scr_read_ma(fcc, &back) == 0 && back > 0 && back < tgt && back >= tgt * 9 / 10) {
+            char b2[32];
+            snprintf(b2, sizeof b2, "%d\n", back);
+            write_str(g_boost_tgt, b2);
+            log_msg("D", "charge", "功率助推：节点上限 %dmA，目标收到该值", back);
+        }
+    }
+    if (wr < 0) {
+        /* 当前节点写不进：记一次，删目标让下一轮换下一个候选，别每 2 秒重试同一处 */
+        char tb[32] = "";
+        int n = 0;
+        if (read_line(g_boost_try, tb, sizeof tb) == 0) n = atoi(tb);
+        n++;
+        snprintf(tb, sizeof tb, "%d\n", n);
+        write_str(g_boost_try, tb);
+        unlink(g_boost_tgt);
+        const char *bn = strrchr(fcc, '/');
+        if (n >= 3) {
+            /* 连续三个候选都写不进，本机就没有可写的电池侧电流节点了 */
+            write_str(g_boost_lock, "1\n");
+            log_msg("W", "charge", "功率助推：候选电流节点都写不进去，已停止（本机只读）");
+        } else {
+            log_msg("D", "charge", "功率助推：%s 写不进去，换下一个候选",
+                    bn ? bn + 1 : fcc);
+        }
     }
 }
 

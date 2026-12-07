@@ -34,7 +34,7 @@ quickcharge/
 | `config.c` | `state.conf` 解析与写入 |
 | `thermal.c` | 温区分类、`emul_temp` 伪装、壳温模拟 |
 | `battery.c` | 电池节点、电芯数 |
-| `charge.c` | 电流墙、亮屏快充、`cool_down`、阶梯解锁、充电快照 |
+| `charge.c` | 电流墙、亮屏快充、功率助推、`cool_down`、阶梯解锁、充电快照 |
 | `sensor.c` | 屏幕判定、遥测 |
 | `hz.c` | 刷新率 |
 | `daemon.c` | 主循环、信号、锁、退出恢复 |
@@ -71,7 +71,7 @@ sh build-qcmon.sh x86 /tmp/qcmon_x86
 三套，全部直接跑二进制：
 
 ```sh
-sh tests/c-test.sh /tmp/qcmon_x86      # 191 项：假 sysroot 上的完整链路
+sh tests/c-test.sh /tmp/qcmon_x86      # 197 项：假 sysroot 上的完整链路
 sh tests/cli-test.sh /tmp/qcmon_x86    #  51 项：全部 applet、JSON、四阶段
 sh tests/matrix.sh /tmp/qcmon_x86      #   8 项：qcom/MTK/双芯/只有 shell-temp
 ```
@@ -100,7 +100,8 @@ qcmon status                 # 模式/伪装/哨兵/接管/配置/守护
 qcmon check                  # 适配检查：温区/改写/限流/电芯/平台/协议/输入
 qcmon json                   # 面板数据（39 键，键名与旧 action.sh 一致）
 qcmon power | temp | shell   # 功率、温度、壳温
-qcmon ufcs | ovp | cool      # 提流、电压红线、降流解锁
+qcmon ufcs | ovp | boost     # 提流、电压红线、功率助推
+qcmon cool                   # 降流解锁
 qcmon hz | hzguard | cells   # 刷新率与电芯
 qcmon log [e|w|boot|daemon|N]
 qcmon cfg | mount | umount | rebuild | ovr
