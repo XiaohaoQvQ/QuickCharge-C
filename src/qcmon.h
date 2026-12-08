@@ -368,7 +368,7 @@ int app_boost(int argc, char **argv);
 void ovp_fire(int mv, int hard);
 void ovp_tick(void);
 void uf_state_write_line(char *out, size_t n);
-int app_ufcs(void);
+int app_ufcs(int argc, char **argv);
 int count_files(const char *dir);
 const char *proto_text(void);
 void app_check(void);

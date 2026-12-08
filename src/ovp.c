@@ -94,14 +94,61 @@ void uf_state_write_line(char *out, size_t n)
     snprintf(out, n, "待协议");
 }
 
-int app_ufcs(void)
+int app_ufcs(int argc, char **argv)
 {
-    char line[96];
-    proto_resolve();
-    uf_state_write_line(line, sizeof line);
-    printf("节点      %s\n", g_votable);
-    printf("协议      %s（%s）\n", g_proto[0] ? g_proto : "?", g_proto_why);
-    printf("票值      %s\n", line);
-    return 0;
+    const char *sub = argc > 2 ? argv[2] : "";
+    char b[32];
+
+    if (!*sub) {
+        char line[96];
+        proto_resolve();
+        uf_state_write_line(line, sizeof line);
+        printf("节点      %s\n", g_votable);
+        printf("协议      %s（%s）\n", g_proto[0] ? g_proto : "?", g_proto_why);
+        printf("票值      %s\n", line);
+        printf("熔断温度  %d℃%s\n", g_c.ufcs_t, g_c.ufcs_t == 0 ? "（无上限）" : "");
+        return 0;
+    }
+    if (!strcmp(sub, "on")) {
+        state_set("ufcs_auto", "1");
+        g_c.ufcs_auto = 1;
+        unlink(g_uf_hold);
+        printf("UFCS/PPS 自动提流：开\n");
+        return 0;
+    }
+    if (!strcmp(sub, "off")) {
+        state_set("ufcs_auto", "0");
+        g_c.ufcs_auto = 0;
+        uf_release("手动停用");
+        printf("UFCS/PPS 自动提流：关\n");
+        return 0;
+    }
+    if (!strcmp(sub, "mv")) {
+        int v = argc > 3 ? atoi(argv[3]) : 0;
+        if (v < 4000 || v > 4600) {
+            printf("目标电压需为 4000~4600 的整数\n");
+            return 1;
+        }
+        snprintf(b, sizeof b, "%d", v);
+        state_set("ufcs_mv", b);
+        g_c.ufcs_mv = v;
+        printf("目标电压 -> %dmV\n", v);
+        return 0;
+    }
+    if (!strcmp(sub, "t")) {
+        int v = argc > 3 ? atoi(argv[3]) : -1;
+        if (v != 0 && (v < 36 || v > 100)) {
+            printf("熔断温度需为 0（无上限）或 36~100 的整数\n");
+            return 1;
+        }
+        snprintf(b, sizeof b, "%d", v);
+        state_set("ufcs_t", b);
+        g_c.ufcs_t = v;
+        if (v == 0) printf("提流熔断温度：无上限\n");
+        else printf("熔断温度 -> %d℃\n", v);
+        return 0;
+    }
+    printf("用法: ufcs [on|off|mv <4000-4600>|t <0|36-100>]\n");
+    return 1;
 }
 

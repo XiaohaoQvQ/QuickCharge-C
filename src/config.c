@@ -14,7 +14,7 @@ void conf_defaults(void)
     g_c.cells_mode = 0;
     g_c.ufcs_auto = 1;
     g_c.ufcs_mv = 4400;
-    g_c.ufcs_t = 0;
+    g_c.ufcs_t = 46;
     g_c.ovp_guard = 1;
     g_c.ovp_mv = 4575;
     g_c.boost = 1;
@@ -65,7 +65,7 @@ void conf_load(void)
         else if (!strcmp(k, "cells_mode")) g_c.cells_mode = parse_i(v, 0);
         else if (!strcmp(k, "ufcs_auto")) g_c.ufcs_auto = parse_i(v, 1);
         else if (!strcmp(k, "ufcs_mv")) g_c.ufcs_mv = parse_i(v, 4400);
-        else if (!strcmp(k, "ufcs_t")) g_c.ufcs_t = parse_i(v, 0);
+        else if (!strcmp(k, "ufcs_t")) g_c.ufcs_t = parse_i(v, 46);
         else if (!strcmp(k, "ovp_guard")) g_c.ovp_guard = parse_i(v, 1);
         else if (!strcmp(k, "ovp_mv")) g_c.ovp_mv = parse_i(v, 4575);
         else if (!strcmp(k, "boost")) g_c.boost = parse_i(v, 1);
@@ -83,8 +83,8 @@ void conf_load(void)
     if (g_c.log_level < 0 || g_c.log_level > 4) g_c.log_level = 2;
     if (g_c.temp_mode[0] == 0) snprintf(g_c.temp_mode, sizeof g_c.temp_mode, "off");
     if (g_c.ufcs_mv < 4000 || g_c.ufcs_mv > 4600) g_c.ufcs_mv = 4400;
-    /* 0 = 不设温度墙（默认）；36~100 才是熔断线 */
-    if (g_c.ufcs_t != 0 && (g_c.ufcs_t < 36 || g_c.ufcs_t > 100)) g_c.ufcs_t = 0;
+    /* 0 = 不设温度墙；默认 46℃，36~100 才是熔断线；越界按默认处理 */
+    if (g_c.ufcs_t != 0 && (g_c.ufcs_t < 36 || g_c.ufcs_t > 100)) g_c.ufcs_t = 46;
     /* dyn 是旧键值，等价 static */
     if (!strcmp(g_c.temp_mode, "dyn")) snprintf(g_c.temp_mode, sizeof g_c.temp_mode, "static");
 }

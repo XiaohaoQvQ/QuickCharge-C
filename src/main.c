@@ -56,7 +56,7 @@ int main(int argc, char **argv)
         if (!strcmp(argv[1], "reboot-safe")) return app_reboot_safe();
         if (!strcmp(argv[1], "reset")) return app_reset();
         if (!strcmp(argv[1], "menu")) return app_menu();
-        if (!strcmp(argv[1], "ufcs")) return app_ufcs();
+        if (!strcmp(argv[1], "ufcs")) return app_ufcs(argc, argv);
         if (!strcmp(argv[1], "get")) return app_get(argc, argv);
         if (!strcmp(argv[1], "set")) return app_set(argc, argv);
         if (!strcmp(argv[1], "log") || !strcmp(argv[1], "logs")) return app_log(argc, argv);
