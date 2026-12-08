@@ -182,6 +182,8 @@ int main(int argc, char **argv)
             build_overrides();
         mount_overrides();
     }
+    /* 先脱离 WebUI 的进程组：不然 KSU 一退出，守护跟着整组被杀 */
+    daemon_detach_env();
     log_msg("I", "daemon", "qcmon %s 启动：tick=%ds mode=%s", VER, g_c.tick, g_c.temp_mode);
     /* 混合安装（二进制新、脚本旧）只能靠这行反推跑的是哪份代码 */
     {

@@ -360,6 +360,7 @@ void vtxt(long v, char *out, size_t n);
 void pwr_drop_watch(void);
 int ovp_mv(void);
 int boost_on(void);
+void daemon_detach_env(void);
 void boost_reset(void);
 void boost_tick(void);
 void boost_hold(void);

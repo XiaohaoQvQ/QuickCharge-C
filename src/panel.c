@@ -624,6 +624,46 @@ void conf_del_key(const char *k)
 }
 
 /* 守护自身：父进程等它把 pid 写下来，最多 4 秒 */
+/* 从 WebUI 拉起的守护还挂在 KSU 给的 cgroup 下：划掉应用时整组被收。
+ * setsid() 只换 session、不换 cgroup，所以还是会跟着死（现象就是「守护突然没了，
+ * 下次刷新又拉起一个新的」）。这里提高 oom 优先级，并尽量退到上一层 pid 组。
+ * 两步都允许失败——写不进去就算了，不能因为脱离失败影响启动。 */
+void daemon_detach_env(void)
+{
+    int fd = open("/proc/self/oom_score_adj", O_WRONLY | O_CLOEXEC);
+    if (fd >= 0) { ssize_t w = write(fd, "-1000\n", 6); (void)w; close(fd); }
+
+    FILE *f = fopen("/proc/self/cgroup", "r");
+    if (!f) return;
+    char line[256], cg[200] = "";
+    while (fgets(line, sizeof line, f)) {
+        if (strncmp(line, "0::", 3)) continue;
+        char *p = line + 3;
+        char *e = p + strlen(p);
+        while (e > p && (e[-1] == '\n' || e[-1] == '\r')) *--e = 0;
+        snprintf(cg, sizeof cg, "%s", p);
+        break;
+    }
+    fclose(f);
+    if (!cg[0] || !strcmp(cg, "/")) return;
+
+    char *slash = strrchr(cg, '/');
+    if (!slash || slash == cg) return;
+    *slash = 0;
+    if (!cg[0] || !strcmp(cg, "/sys") || !strcmp(cg, "/system")) return;
+
+    char path[MAXPATH];
+    snprintf(path, sizeof path, "/sys/fs/cgroup%s/cgroup.procs", cg);
+    fd = open(path, O_WRONLY | O_CLOEXEC);
+    if (fd >= 0) {
+        char b[32];
+        int n = snprintf(b, sizeof b, "%d\n", (int)getpid());
+        ssize_t w = write(fd, b, (size_t)n);
+        (void)w;
+        close(fd);
+    }
+}
+
 int daemon_launch(void)
 {
     const char *nd = getenv("SD_NO_DAEMON");
