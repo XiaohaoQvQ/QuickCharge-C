@@ -51,6 +51,8 @@ int ovr_rebuild_guard(void)
     snprintf(p, sizeof p, "%s/ovr.try", g_run);
     long last = f_num(p, 0);
     long now = up_ticks();
+    /* now < last 说明是上一次开机记的（uptime 归零），作废重来 */
+    if (now < last) last = 0;
     if (now - last < 20) return 0;
     char b[32];
     snprintf(b, sizeof b, "%ld\n", now);
@@ -347,7 +349,10 @@ int nm_reload(void)
     mkdir_p(g_run);
     if (mkdir(lock, 0755) != 0) {
         long lt = f_num(at, 0);
-        if (up_ticks() - lt < 60) {
+        long now = up_ticks();
+        /* 上一次开机留下的锁（uptime 归零）：直接作废，别当成「正在注入」 */
+        if (now < lt) lt = 0;
+        if (now - lt < 60) {
             snprintf(g_nm_why, sizeof g_nm_why, "另一处正在注入，本轮跳过");
             return 1;
         }
@@ -722,6 +727,28 @@ int overrides_state(const char **why, int *hit, int *all)
 
 /* --------------------------------------------------------------- 卸载覆盖层 */
 
+/* mountinfo 的 root（第 4 列）是「源文件在它所在文件系统内的路径」，不含挂载点。
+ * /data 是独立分区时，/data/adb/modules/quickcharge/x 的 root 是 /adb/modules/quickcharge/x。
+ * 两套形态都要认：只认完整路径的话，真机上按来源匹配会全部落空。 */
+static int root_is_ours(const char *root)
+{
+    const char *dirs[3] = { g_moddir, g_backup, g_overrides };
+    for (int i = 0; i < 3; i++) {
+        const char *d = dirs[i];
+        if (!d || !d[0]) continue;
+        size_t l = strlen(d);
+        while (l > 0 && d[l - 1] == '/') l--;
+        if (!strncmp(root, d, l) && (root[l] == '/' || root[l] == 0)) return 1;
+        if (!strncmp(d, "/data/", 6)) {
+            const char *alt = d + 5;   /* "/adb/modules/..." */
+            l = strlen(alt);
+            while (l > 0 && alt[l - 1] == '/') l--;
+            if (!strncmp(root, alt, l) && (root[l] == '/' || root[l] == 0)) return 1;
+        }
+    }
+    return 0;
+}
+
 void umount_module_mounts(void)
 {
     FILE *f = fopen("/proc/self/mountinfo", "r");
@@ -731,15 +758,7 @@ void umount_module_mounts(void)
     while (fgets(line, sizeof line, f)) {
         /* mountpoint 第 5 列，root 第 4 列 */
         if (sscanf(line, "%*d %*d %*s %1023s %1023s", root, mp) != 2) continue;
-        const char *pre[2] = { g_moddir, g_backup };
-        for (int i = 0; i < 2; i++) {
-            if (!pre[i][0]) continue;
-            size_t l = strlen(pre[i]);
-            if (!strncmp(root, pre[i], l) && root[l] == '/') {
-                umount2(mp, MNT_DETACH);
-                break;
-            }
-        }
+        if (root_is_ours(root)) umount2(mp, MNT_DETACH);
     }
     fclose(f);
 }
@@ -756,12 +775,7 @@ static int mp_owned(const char *mp)
     while (fgets(line, sizeof line, f)) {
         if (sscanf(line, "%*d %*d %*s %1023s %1023s", root, m) != 2) continue;
         if (strcmp(m, mp)) continue;
-        const char *pre[3] = { g_moddir, g_backup, g_overrides };
-        for (int i = 0; i < 3; i++) {
-            if (!pre[i][0]) continue;
-            size_t l = strlen(pre[i]);
-            if (!strncmp(root, pre[i], l) && (root[l] == '/' || root[l] == 0)) { ok = 1; break; }
-        }
+        ok = root_is_ours(root);
         break;
     }
     fclose(f);

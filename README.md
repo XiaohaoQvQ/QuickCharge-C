@@ -71,7 +71,7 @@ sh build-qcmon.sh x86 /tmp/qcmon_x86
 三套，全部直接跑二进制：
 
 ```sh
-sh tests/c-test.sh /tmp/qcmon_x86      # 202 项：假 sysroot 上的完整链路
+sh tests/c-test.sh /tmp/qcmon_x86      # 207 项：假 sysroot 上的完整链路
 sh tests/cli-test.sh /tmp/qcmon_x86    #  51 项：全部 applet、JSON、四阶段
 sh tests/matrix.sh /tmp/qcmon_x86      #   8 项：qcom/MTK/双芯/只有 shell-temp
 ```

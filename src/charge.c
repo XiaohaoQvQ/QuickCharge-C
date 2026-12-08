@@ -354,6 +354,14 @@ void scr_tick(void)
         return;
     }
 
+    /* 电压红线锁存期间不碰 FCC：这时候要的是「撤掉全部干预」，
+     * 否则亮屏快充每一拍都会把刚还原的节点重新顶回去（boost 那边同理）。 */
+    if (f_exists(g_ovp_hold)) {
+        if (scr_active()) scr_release();
+        logged[0] = 0;
+        return;
+    }
+
     char st[32];
     batt_status(st, sizeof st);
     if (!strcmp(st, "Full")) {
@@ -802,11 +810,14 @@ void cool_tick(void)
         long now = up_ticks();
 
         if (now < atn) {
-            /* 重启过，uptime 归零：这次写入的结果已经无从判断，直接还原 */
+            /* 重启过，uptime 归零：这次写入的结果已经无从判断。
+             * 只丢弃备份、不写回——重启后驱动多半已把档位重置，
+             * 这时读到的 0 更可能是系统自己设的，把旧档位压回去等于替系统做决定。 */
             char keep[16] = "?";
             if (o) snprintf(keep, sizeof keep, "%s", o);
-            cool_restore();
-            log_msg("I", "charge", "降流解锁：重启前进过 cool_down，已还原原值 %s", keep);
+            unlink(g_cool_orig);
+            g_cool_logged = 999;
+            log_msg("I", "charge", "降流解锁：丢弃上次开机的 cool_down 备份（原值 %s 不写回）", keep);
             return;
         } else if (now - atn >= 20) {
             long pwr = cool_pwr_w();

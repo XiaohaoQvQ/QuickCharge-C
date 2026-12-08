@@ -1,45 +1,39 @@
-# 3.3.10-c
+# 3.3.11-c
 
-> 与 shell 版 `3.2.36` 同源：第二轮外部审计复核。shell 3023601 / C 3031000。
+> 与 shell 版 `3.2.37` 同源：按 3.2.36 的复查报告修复。shell 3023701 / C 3031100。
 
-## 这一版改了什么
+## 最要紧的：mountinfo 的 root 不是完整路径
 
-第二轮审计的基线是 shell `3.2.31`，16 项里 11 项在 3.2.35 已经修过。
-C 侧对应已有的是 UFCS 跨开机、红线联动 boost、`cool_down` 跨开机、
-卸载 `boost.orig`、`mw.state` 跨开机、状态写入返回值、卸载壳温格式。
-这轮同步剩下三项，加一项补强：
+3.3.10 的 `mp_owned()` / `umount_module_mounts()` 用 `g_moddir`（`/data/adb/modules/quickcharge`）
+匹配 mountinfo 第 4 列。**这一列是「源文件在它所在文件系统内的路径」**：
+`/data` 是独立分区时，`/data/adb/modules/quickcharge/x` 的 root 是 `/adb/modules/quickcharge/x`。
 
-### 1. 按路径卸载先核对来源
+只认完整路径的话，真机上一条都匹配不到，兜底卸载会全部跳过、覆盖层卸不掉，
+日志还显示「已全部卸载」。
 
-`umount_overrides` 的兜底逻辑按路径匹配 `/proc/mounts`，不看这条挂载是谁建的。
-别的模块对同一个配置文件做了 bind mount 时，`overrides off` 会把它的覆盖一起删掉。
+现在统一走 `root_is_ours()`：完整路径和去掉 `/data` 的形态都认，
+`umount_module_mounts` 和 `mp_owned` 两处一起改。
 
-新增 `mp_owned()`：读 `/proc/self/mountinfo` 的 root 字段（bind 的源文件），
-必须在模块目录 / 备份目录 / 覆盖层目录下才卸，否则跳过。
+## 红线锁存期间亮屏快充仍在写 FCC
 
-### 2. 插电头几秒不锁 mA
+`boost_tick` / `boost_hold` 有 `g_ovp_hold` 闸，`scr_tick` 漏了：红线触发时
+`scr_release` 还原了 FCC，下一拍 `scr_tick` 又重新接管。现在 `scr_tick` 开头检查。
 
-`ua_norm` 的小读数判据在插电瞬间会把 µA 当 mA（放大 1000 倍）。
-C 版没有跨调用锁存，影响比 shell 侧小，但首个采样仍会虚高。
-本轮没有改 `ua_norm`——它没有充电上下文，改了会让 mA 机型快充读数变成 3mA；
-真正的旁证在 `chg_current()`：bcc 优先，只有 bcc 读不到或 <50mA 才走 `current_now`。
+## `cool.orig` 重启分支写回过期档位
 
-### 3. `normal_current_now` 不再抢 FCC
+重启后 `now < at` 分支原来调 `cool_restore()`。重启后驱动多半已重置档位，
+读到的 0 更可能是系统自己设的。改成只删备份、不写回，日志写明「原值 N 不写回」。
 
-`bcc_current` 在欧加平台上是双电芯分电流上限（可写），不是测量值；
-`bcc_parms` 第 9 段才是实测电流。`normal_current_now` 语义偏读数，
-沉到候选表末位，没有上限型节点时才兜底。
+## 其它
 
-### 4. 阶梯解锁：写后回读 + 20 秒功率观测
-
-- 只在充电中（`Charging` / `Full`）写，没插电不碰
-- 写 0 后回读，只读节点静默吞写入会被识别并记一条 W
-- 写入后 20 秒看一次功率：涨了记 I「生效」，没涨记 W「本机限流可能不在这些节点上」
-- **不回退**：写 0 没有副作用，开关是用户自己开的
+- `ovr.try`（覆盖层重建节流）和 `nm.lock`（NoMount 注入锁）补 `now < last`，
+  上次开机的计时不再挡住这次
+- `thermal.c` 两处注释仍称「真到 42℃ 交还原厂」，与 3.2.30 起的策略不符，已改准
+- `docs/BRIGHT-SCREEN.md` 同步：亮屏快充没有温度上限，42℃ 是 UFCS 提流自己的熔断线
 
 ## 验证
 
-`c-test` 新增 5 项（[32] 阶梯解锁 4 项 + `normal_current_now` 不抢 `bcc_max` 1 项），
-合计 **202 项**；`cli-test` 51 项、`matrix` 8 项，全绿。
+`c-test` 新增 5 项：红线锁存期间 FCC 不动、解锁后恢复；跨开机 cool 备份
+只丢弃不写回、不拉黑。合计 **207 项**；`cli-test` 51、`matrix` 8，全绿。
 
-**版本：3.3.10-c / 3031000**
+**版本：3.3.11-c / 3031100**

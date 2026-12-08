@@ -409,7 +409,7 @@ void batt_sp_off(void)
 
 void batt_sp_guard(void)
 {
-    /* charge 模式由 charge_batt_spoof 自己管电池温区（真到 42℃ 交还原厂），
+    /* charge 模式由 charge_batt_spoof 自己管电池温区（不设真值熔断），
      * 这里再插一手会把它写的目标覆盖成手动值。 */
     if (!strcmp(g_c.temp_mode, "charge")) return;
 
@@ -434,7 +434,7 @@ void batt_sp_guard(void)
 /* 充电时的电池温区：压到 min(壳温目标, 34)。
  * cool_down 的触发源是电池温区，驱动只在屏幕状态变化时重算档位；电池看起来
  * 一直是 44℃，亮屏那一下必然被压。这里压住源头，比事后写 cool_down 更省事。
- * 真到 42℃ 就交还原厂——那说明确实该降流，替它解降流只会更热。 */
+ * 不做基于真值的撤销（3.2.30 起）：真实温度再高也继续伪装，只剩硬件保护兜底。 */
 void charge_batt_spoof(int shell_out)
 {
     int real = batt_temp_ps();

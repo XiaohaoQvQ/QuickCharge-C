@@ -282,6 +282,23 @@ run sensor >/dev/null
 chk "息屏不写 FCC（保持 2000000）" \
     "$(val "$ROOT/sys/class/power_supply/battery/constant_charge_current_max")" "2000000"
 
+# 6d. 电压红线锁存期间：亮屏快充不写 FCC
+echo "[6d] 红线锁存期间不写 FCC"
+setup
+rm -rf "$ROOT/sys/module/oplus_chg"
+state static 30
+screen_off
+run sensor >/dev/null
+FCC=$ROOT/sys/class/power_supply/battery/constant_charge_current_max
+printf '2000000\n' >"$FCC"
+: >"$BASE/data/run/ovp.hold"
+screen_on
+run sensor >/dev/null
+chk "有红线：FCC 保持 2A" "$(val "$FCC")" "2000000"
+rm -f "$BASE/data/run/ovp.hold"
+run sensor >/dev/null
+chk "解锁后：顶回 3A" "$(val "$FCC")" "3000000"
+
 # 6c. 只有输入侧节点
 echo "[6c] 只有 usb/current_max 时不接管"
 setup
@@ -457,6 +474,16 @@ printf '2200000\n' >"$CUR"
 run sensor >/dev/null 2>&1
 chk "复查功率起来 → 保持 0" "$(val "$COOL")" "0"
 chk "生效后不留 orig" "$([ -f "$ORIG" ] && echo yes || echo no)" "no"
+
+# 跨开机：at 是上一次开机的 uptime。驱动多半已把档位重置，
+# 这时读到的 0 更可能是系统自己设的，只丢弃备份、不写回旧档位。
+rm -f "$ORIG" "$BAD"
+printf '0\n' >"$COOL"
+printf '%s|7|10000|5\n' "$COOL" >"$ORIG"
+run sensor >/dev/null 2>&1
+chk "跨开机不写回过期档位" "$(val "$COOL")" "0"
+chk "跨开机丢弃备份" "$([ -f "$ORIG" ] && echo yes || echo no)" "no"
+chk "跨开机不拉黑" "$([ -f "$BAD" ] && echo yes || echo no)" "no"
 
 printf '3000000\n' >"$CUR"
 
