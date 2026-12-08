@@ -348,7 +348,7 @@ void uf_tick(void)
             int zi;
             if (pick_batt_zone(&zi) == 0) batt_best(zi, &rv);
         }
-        if (rv > -100 && rv >= uf_tmax()) {
+        if (uf_tmax() > 0 && rv > -100 && rv >= uf_tmax()) {
             uf_release("电池过温");
             uf_mark(g_uf_cool, 300);
             return;
@@ -403,7 +403,7 @@ void uf_tick(void)
     if (!uf_charging()) return;
     int rv = -1000, zi;
     if (pick_batt_zone(&zi) == 0) batt_best(zi, &rv);
-    if (rv > -100 && rv >= uf_tmax()) return;
+    if (uf_tmax() > 0 && rv > -100 && rv >= uf_tmax()) return;
     if (!uf_window_ok(g_uf_cool, 300)) return;
     if (!uf_window_ok(g_uf_soft, 120)) return;
     uf_engage(p);

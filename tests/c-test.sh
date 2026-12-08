@@ -763,6 +763,30 @@ chk "退出后 force_active=0" "$(val "$ROOT/proc/oplus-votable/UFCS_CURR/force_
 chk "退出后票值回到原值" "$(val "$ROOT/proc/oplus-votable/UFCS_CURR/force_val")" "3000000"
 chk "退出后 lease 已清" "$([ -f "$BASE/data/run/ufcs.lease" ] && echo yes || echo no)" "no"
 
+echo "[23c] 熔断线默认关闭"
+setup
+state static 30
+printf '50000\n' >"$(z thermal_zone0)/temp"
+mkdir -p "$ROOT/proc/oplus-votable/UFCS_CURR"
+printf '3000000\n' >"$ROOT/proc/oplus-votable/UFCS_CURR/force_val"
+printf '0\n'        >"$ROOT/proc/oplus-votable/UFCS_CURR/force_active"
+screen_on
+daemon_start; sleep 6
+chk "默认 ufcs_t=0：50℃ 仍接管" "$(val "$ROOT/proc/oplus-votable/UFCS_CURR/force_active")" "1"
+daemon_stop
+
+setup
+state static 30
+printf 'ufcs_t=42\n' >>"$BASE/data/state.conf"
+printf '50000\n' >"$(z thermal_zone0)/temp"
+mkdir -p "$ROOT/proc/oplus-votable/UFCS_CURR"
+printf '3000000\n' >"$ROOT/proc/oplus-votable/UFCS_CURR/force_val"
+printf '0\n'        >"$ROOT/proc/oplus-votable/UFCS_CURR/force_active"
+screen_on
+daemon_start; sleep 6
+chk "设 ufcs_t=42：50℃ 不接管" "$(val "$ROOT/proc/oplus-votable/UFCS_CURR/force_active")" "0"
+daemon_stop
+
 echo "[23b] 掉功率取证：2 秒一采，日志带票值现场"
 setup
 state static 30
