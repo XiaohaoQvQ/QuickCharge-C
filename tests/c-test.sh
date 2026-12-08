@@ -919,6 +919,14 @@ case "$_out" in
     *bcc_max*) ok "限流找到 bcc_max" ;;
     *)         bad "限流没找到 bcc_max：$_out" ;;
 esac
+# normal_current_now 更像读数：bcc_max 存在时不该抢
+printf '2800\n' >"$ROOT/sys/class/oplus_chg/battery/normal_current_now"
+_out=$(run check 2>/dev/null | grep -m1 '限流')
+case "$_out" in
+    *bcc_max*) ok "normal_current_now 不抢 bcc_max" ;;
+    *)         bad "normal_current_now 抢了 FCC：$_out" ;;
+esac
+rm -f "$ROOT/sys/class/oplus_chg/battery/normal_current_now"
 
 # 30. static 模式的 batt_spoof 也要有真值熔断（以前只有 charge 模式有）
 echo "[30] 电池伪装不做真值撤销"
@@ -967,6 +975,30 @@ sleep 3
 chk "关闭后清目标" "$([ -f "$BASE/data/run/boost.tgt" ] && echo yes || echo no)" "no"
 chk "关闭后节点还原 2400" "$(val "$ROOT/sys/class/oplus_chg/battery/bcc_current")" "2400"
 chk "status 有助推行" "$(run status 2>/dev/null | grep -c '功率助推')" "1"
+daemon_stop
+
+# 32. 阶梯解锁：只在充电时写、写后回读、20 秒功率观测
+echo "[32] 阶梯解锁"
+setup; state charge 30; screen_on
+printf '1\n' >"$ROOT/sys/class/power_supply/battery/thermal_charging"
+printf '3000000\n' >"$ROOT/sys/class/power_supply/battery/charge_control_limit"
+printf '4219000\n' >"$ROOT/sys/class/power_supply/battery/voltage_now"
+printf -- '-2000000\n' >"$ROOT/sys/class/power_supply/battery/current_now"
+printf 'chg_unlock=1\n' >>"$BASE/data/state.conf"
+daemon_start; sleep 8
+chk "thermal_charging 写 0" "$(val "$ROOT/sys/class/power_supply/battery/thermal_charging")" "0"
+[ -s "$BASE/data/run/unlock.orig" ] && ok "原值已备份" || bad "原值没备份"
+sleep 16
+has "20 秒功率没涨 → W 日志" "写 0 后功率没变化" "$BASE/data/log.txt"
+daemon_stop
+
+# 没插电时不写：拔线后 HAL 的值要保持原样
+setup; state charge 30; screen_on
+printf 'Discharging\n' >"$ROOT/sys/class/power_supply/battery/status"
+printf '1\n' >"$ROOT/sys/class/power_supply/battery/thermal_charging"
+printf 'chg_unlock=1\n' >>"$BASE/data/state.conf"
+daemon_start; sleep 6
+chk "未充电不写 0" "$(val "$ROOT/sys/class/power_supply/battery/thermal_charging")" "1"
 daemon_stop
 
 echo

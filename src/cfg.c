@@ -744,10 +744,33 @@ void umount_module_mounts(void)
     fclose(f);
 }
 
+/* 挂载点是不是本模块建立的：bind mount 的 root（mountinfo 第 4 列）就是源文件，
+ * 落在模块目录/备份目录/覆盖层目录下才算。按路径兜底卸载以前不看来源，
+ * 别的模块对同一个配置文件做的 bind 会被一起卸掉。 */
+static int mp_owned(const char *mp)
+{
+    FILE *f = fopen("/proc/self/mountinfo", "r");
+    if (!f) return 0;
+    char line[1600], root[1024], m[1024];
+    int ok = 0;
+    while (fgets(line, sizeof line, f)) {
+        if (sscanf(line, "%*d %*d %*s %1023s %1023s", root, m) != 2) continue;
+        if (strcmp(m, mp)) continue;
+        const char *pre[3] = { g_moddir, g_backup, g_overrides };
+        for (int i = 0; i < 3; i++) {
+            if (!pre[i][0]) continue;
+            size_t l = strlen(pre[i]);
+            if (!strncmp(root, pre[i], l) && (root[l] == '/' || root[l] == 0)) { ok = 1; break; }
+        }
+        break;
+    }
+    fclose(f);
+    return ok;
+}
+
 void umount_overrides(int purge)
 {
     umount_module_mounts();
-
     /* mounts.list 里的 + 覆盖层目录里每一个路径（只卸真的挂着的） */
     char list[256][MAXPATH];
     int n = 0;
@@ -799,6 +822,8 @@ void umount_overrides(int purge)
 
     for (int i = 0; i < n; i++) {
         if (!mounted_mp(list[i])) continue;
+        /* 来源不是本模块就跳过：可能是别的模块/系统自己 bind 的 */
+        if (!mp_owned(list[i])) continue;
         if (umount2(list[i], MNT_DETACH) != 0)
             umount2(list[i], 0);
     }

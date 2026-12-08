@@ -149,9 +149,11 @@ int scr_is_input(const char *p)
 int scr_fcc_node(char *out, size_t n)
 {
     curr_prepare();
+    /* bcc_current 在欧加上是双电芯分电流上限（可写）；bcc_parms 第 9 段才是实测值。
+     * normal_current_now 按名字是「当前普通充电电流」，更像读数，沉到最后只作兜底。 */
     const char *pref[] = { "constant_charge_current_max", "bcc_current", "bcc_max",
-                           "normal_current_now", "battery/current_max",
-                           "chg_current_max", NULL };
+                           "battery/current_max", "chg_current_max",
+                           "normal_current_now", NULL };
     for (int p = 0; pref[p]; p++) {
         for (int i = 0; i < g_curr_n; i++) {
             if (!strstr(g_curr_nodes[i], pref[p])) continue;
@@ -944,7 +946,13 @@ void unlock_tick(void)
 
     if (g_c.chg_unlock != 1) { unlock_restore(); return; }
 
+    /* 只在充电时动这些节点：没插电时写 0 没有意义，还可能影响下次插电的握手 */
+    char st[24] = "";
+    batt_status(st, sizeof st);
+    if (strcmp(st, "Charging") && strcmp(st, "Full")) return;
+
     int n = 0;
+    static int nowrite_logged = 0;
     char p[MAXPATH + 64];
     for (int i = 0; rel[i]; i++) {
         snprintf(p, sizeof p, "%s/%s", g_ps, rel[i]);
@@ -953,7 +961,14 @@ void unlock_tick(void)
         if (read_int(p, &cur) < 0) continue;
         if (cur == 0) continue;
         unlock_note(p, cur);
-        if (write_str(p, "0\n") == 0) n++;
+        if (write_str(p, "0\n") != 0) continue;
+        /* 回读：只读节点会静默吞掉写入，不回读就会把「没写进去」算成成功 */
+        int rb = -1;
+        if (read_int(p, &rb) == 0 && rb == 0) n++;
+        else if (!nowrite_logged) {
+            nowrite_logged = 1;
+            log_msg("W", "charge", "阶梯解锁：%s 写不进 0（节点只读或值被拒）", p);
+        }
     }
     for (int i = 0; oplus[i]; i++) {
         snprintf(p, sizeof p, "%s/%s", g_oplus, oplus[i]);
@@ -962,7 +977,13 @@ void unlock_tick(void)
         if (read_int(p, &cur) < 0) continue;
         if (cur == 0) continue;
         unlock_note(p, cur);
-        if (write_str(p, "0\n") == 0) n++;
+        if (write_str(p, "0\n") != 0) continue;
+        int rb = -1;
+        if (read_int(p, &rb) == 0 && rb == 0) n++;
+        else if (!nowrite_logged) {
+            nowrite_logged = 1;
+            log_msg("W", "charge", "阶梯解锁：%s 写不进 0（节点只读或值被拒）", p);
+        }
     }
 
     /* HAL 可能过一轮又写回去，这里会再压 0；日志按分钟节流 */
@@ -971,6 +992,29 @@ void unlock_tick(void)
     if (n > 0 && now - last >= 60) {
         log_msg("I", "charge", "阶梯解锁：%d 个节点写 0（原值备份在 run/unlock.orig）", n);
         last = now;
+    }
+
+    /* 写入后 20 秒看一次功率：这些节点是不是真的限流点，只能靠功率验证。
+     * 只记日志、不回退——写 0 没有副作用，开关又是用户自己开的。 */
+    /* 这里只是进程内的一次性观测，不落盘，用墙钟就够；
+     * uptime 在测试 sysroot 里是静态的，推进不了，会把窗口永远卡住。 */
+    static long p_at = 0, p_w = 0;
+    long up = (long)time(NULL);
+    if (n > 0 && p_at == 0) {
+        p_at = up;
+        long w = cool_pwr_w();
+        p_w = w > 0 ? w : 0;
+    } else if (p_at > 0 && up >= p_at && up - p_at >= 20) {
+        long w = cool_pwr_w();
+        if (w < 0) w = 0;
+        if (p_w >= 5) {
+            if (w < p_w + 1)
+                log_msg("W", "charge", "阶梯解锁：写 0 后功率没变化（%ldW→%ldW），本机限流可能不在这些节点上", p_w, w);
+            else
+                log_msg("I", "charge", "阶梯解锁生效：%ldW→%ldW", p_w, w);
+        }
+        p_at = 0;
+        p_w = 0;
     }
 }
 
