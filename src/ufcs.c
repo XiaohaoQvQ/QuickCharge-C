@@ -160,6 +160,9 @@ int uf_window_ok(const char *path, int def)
         if (v > 0) w = v;
     }
     long now = up_ticks();
+    /* now < t 说明这个文件是上一次开机写的（uptime 归零），直接作废。
+     * 否则 now-t 是负数，「够了」永远不成立，重启后能卡上几小时。 */
+    if (now < t) { unlink(path); return 1; }
     return (now - t) >= w;
 }
 

@@ -31,7 +31,11 @@ void ovp_fire(int mv, int hard)
     g_ovp_n = 0;
     uf_release("电压红线");
     cool_restore();
-    log_msg("W", "charge", "电压红线：%dmV 触发（%s），已撤票并还原 cool_down，锁存到拔线",
+    /* 电池侧也一起收：boost_hold 每 2 秒仍会把 FCC 写回目标值，
+     * 「撤掉全部干预」名不副实。boost_reset 会按 boost.orig 还原节点。 */
+    if (f_exists(g_boost_tgt) || f_exists(g_boost_orig)) boost_reset();
+    log_msg("W", "charge",
+            "电压红线：%dmV 触发（%s），已撤票、还原 cool_down 与 FCC，锁存到拔线",
             mv, hard ? "硬线 4610mV 单拍" : "连两拍");
 }
 

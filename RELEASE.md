@@ -1,42 +1,57 @@
-# 3.3.8-c
+# 3.3.9-c
 
-> 与 shell 版 `3.2.34` 同源：守护脱离 WebUI 的 cgroup。shell 3023401 / C 3030800。
+> 与 shell 版 `3.2.35` 同源：按代码审计报告修复。shell 3023501 / C 3030900。
 
-## KSU 后台一删，守护跟着消失
+## 按审计报告修了 12 条
 
-日志能对上：守护突然没了，**没有 `收到 TERM`**——是被整组收掉，紧接着下次刷新又拉起一个新的。
+外部审计 16 项（3 个 P1）逐条核对，P1 全部属实。C 侧修了对应的 7 条，
+其余在 shell 侧修完后同源同步。
 
-### 原因
+### P1-1：UFCS 退避跨开机残留
 
-守护从 WebUI 拉起时走 `setsid`。`setsid` 只换 **session**，不换 **cgroup**。
-Android 的进程组由 cgroup 管（`/sys/fs/cgroup/uid_0/pid_<pid>/`），
-KSU 退出时按 cgroup 整组清理，新 session 也在里面。
+`uf_window_ok` 用 `up_ticks()` 记时间戳，重启后归零，`(now - t) >= w` 恒为负：
 
-### 改动
-
-**C 侧**（`panel.c` 新增 `daemon_detach_env()`，`main.c` 在守护启动前调用）：
-
-1. `/proc/self/oom_score_adj` 写 `-1000`
-2. 读 `/proc/self/cgroup`，退到上一层 `cgroup.procs`
-3. 两步都允许失败，不影响启动
-
-**shell 侧**（`service.sh` 的 `sd_daemon` 开头）同样两件事；
-另外 `sd_daemon_launch` 的 `setsid` 改成按绝对路径查找——WebUI 的 PATH 很窄，
-`command -v setsid` 找不到时会退到 `nohup`，而 `nohup` 不换进程组。
-
-### 启动日志多一个字段
-
-```
-I [daemon] 守护启动 pid=1234 cgroup=/uid_0/pid_1234
+```c
+if (now < t) { unlink(path); return 1; }   /* 上一次开机写的，作废 */
 ```
 
-### 局限
+覆盖 `ufcs.soft` 与 `ufcs.cool`。
 
-cgroup v2 的 **no internal process** 规则可能让第 2 步写入失败
-（`/uid_0` 有子组且启用了控制器时不允许直接放进程）。
-那种情况下从 WebUI 重启的守护仍会被收；**开机启动的那份不受影响**，
-它由 `service.sh` 从 magiskd/ksud 上下文拉起，本来就不在 WebUI 的 pid 组里。
+### P1-2：电压红线触发后 boost 仍写 FCC
 
-装完从面板点一次「重启守护」，看日志那行 `cgroup=` 是否退到上一层，就能判断有没有生效。
+- `boost_hold()` 开头加 `g_ovp_hold` 闸
+- `ovp_fire()` 补 `boost_reset()`（按 `boost.orig` 还原节点）
+- 日志改为「已撤票、还原 cool_down 与 FCC」
 
-**版本：3.3.8-c / 3030800**
+### P1-3：cool.orig 误还原
+
+C 侧的时间基准本来就是 `up_ticks()`（不是墙钟），`now < atn` 分支是活的；
+缺的是 `cool_restore()` 没检查当前值。补上：
+
+```c
+/* 只还原我们自己写进去的 0：驱动已经把档位改走就别压回去 */
+if (read_int(line, &cur) == 0 && cur == 0) write_str(line, val);
+```
+
+### 其余
+
+| 编号 | 处理 |
+|---|---|
+| P2-5 | 卸载补 `boost_reset()`（助推期间 scr 让位，boost.orig 常是唯一记录） |
+| P2-6 | 注释改为「按要求不做自动撤销」 |
+| P3-16 | 卸载壳温按现有格式写（名称/单值/通道号），不再固定通道号 |
+
+C 侧本来就没有的问题：`_bt_fail`（局部 `int n`，不跨轮）、32 位溢出
+（`long` 是 64 位）、`state_set` 失败返回（早已返回 -1）。
+
+### 没修
+
+P2-7（FCC 候选混入测量型节点）、P3-11（按路径卸载）、P3-12（小读数当 mA）、
+P3-13（安装开 Q 群，用户要求保留）——理由同 shell 版。
+
+### 验证
+
+- `c-test` **197 项**全过
+- shell 侧新增 `tests/reboot-unit.sh` 19 项，覆盖跨开机残留
+
+**版本：3.3.9-c / 3030900**

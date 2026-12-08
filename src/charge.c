@@ -594,6 +594,9 @@ void boost_tick(void)
  * 读回已经达到目标就不写，避免无意义的 sysfs 写。 */
 void boost_hold(void)
 {
+    /* 电压红线锁存期间不再写 FCC：这时候要的是「撤掉全部干预」，
+     * 否则 tick 停了、hold 还在每 2 秒把节点压回去。 */
+    if (f_exists(g_ovp_hold)) return;
     if (!f_exists(g_boost_tgt)) return;
     if (!boost_on()) return;
 
@@ -721,7 +724,11 @@ void cool_restore(void)
             char *val = b1 + 1;
             char *b2 = strchr(val, '|');
             if (b2) *b2 = 0;
-            if (line[0] && val[0] && access(line, F_OK) == 0) {
+            /* 只还原我们自己写进去的 0：驱动/系统已经把档位改成别的值，就别再压回去
+             * （卸载脚本一直有这个判断，守护这边漏了，跨开机残留时会写回过期档位） */
+            int cur = -1;
+            if (line[0] && val[0] && access(line, F_OK) == 0 &&
+                read_int(line, &cur) == 0 && cur == 0) {
                 char v[32];
                 snprintf(v, sizeof v, "%s\n", val);
                 write_str(line, v);

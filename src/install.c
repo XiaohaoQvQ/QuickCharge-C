@@ -319,11 +319,31 @@ int app_uninstall(void)
         rmdir(g_spoof_dir);
     }
 
-    /* shell-temp 全 0 */
+    /* shell-temp 全 0：按现有格式写。名称格式的机型上写通道号会被驱动忽略，
+     * 伪装值会留到驱动下次重算（审计报告第 16 条）。 */
     if (access(g_shellproc, F_OK) == 0) {
+        char first[128] = "";
+        FILE *rf = fopen(g_shellproc, "r");
+        if (rf) { if (!fgets(first, sizeof first, rf)) first[0] = 0; fclose(rf); }
         FILE *f = fopen(g_shellproc, "w");
         if (f) {
-            for (int i = 0; i <= 9; i++) fprintf(f, "%d 0\n", i);
+            if (strchr(first, ':')) {
+                /* shell_front:1234 → shell_front:0，保留通道名 */
+                char *p = first;
+                while (*p) {
+                    char *e = strchr(p, '\n');
+                    if (e) *e = 0;
+                    char *c = strchr(p, ':');
+                    if (c) { *c = 0; if (*p) fprintf(f, "%s:0\n", p); }
+                    else if (*p && !strpbrk(p, " \t")) fprintf(f, "%s:0\n", p);
+                    if (!e) break;
+                    p = e + 1;
+                }
+            } else if (first[0] && !strpbrk(first, " \t")) {
+                fprintf(f, "0\n");
+            } else {
+                for (int i = 0; i <= 9; i++) fprintf(f, "%d 0\n", i);
+            }
             fclose(f);
         }
     }
@@ -366,6 +386,9 @@ int app_uninstall(void)
     /* 亮屏降流 / 阶梯解锁：只把仍是我们写的值还原回去 */
     cool_restore();
     unlock_restore();
+
+    /* 功率助推：助推期间 scr 让位、不生成 scr.orig，boost.orig 常常是 FCC 的唯一原值记录 */
+    if (f_exists(g_boost_tgt) || f_exists(g_boost_orig)) boost_reset();
 
     /* 屏幕状态参数先归零，再按 scr.orig 还原被回写过的节点 */
     {
