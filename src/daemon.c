@@ -179,6 +179,7 @@ void paths_init(void)
     snprintf(g_nm_root, sizeof g_nm_root, "%s/system", g_moddir);
     snprintf(g_cool_orig, sizeof g_cool_orig, "%s/cool.orig", g_run);
     snprintf(g_cool_bad, sizeof g_cool_bad, "%s/cool.bad", g_run);
+    snprintf(g_cool_wait, sizeof g_cool_wait, "%s/cool.wait", g_run);
 }
 
 /* core / noncore 伪装：shell 版也只在启动与配置变化时应用，不做每轮重贴。

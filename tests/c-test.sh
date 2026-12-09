@@ -397,6 +397,7 @@ CUR=$ROOT/sys/class/power_supply/battery/current_now
 VLT=$ROOT/sys/class/power_supply/battery/voltage_now
 ORIG=$BASE/data/run/cool.orig
 BAD=$BASE/data/run/cool.bad
+WAIT=$BASE/data/run/cool.wait
 
 printf '1500000\n' >"$CUR"
 printf '7\n' >"$COOL"; printf '34000\n' >"$BT"; printf '40\n' >"$CAP"
@@ -455,18 +456,39 @@ tail -n +$((n1 + 1)) "$BASE/data/log.txt" >"$BASE/seg.txt"
 cnt=$(grep -ac '\[charge\] cool_down=3（' "$BASE/seg.txt")
 chk "守护跑两轮只记一次（同档位）" "$cnt" "1"
 
-# 复查：写入 20 秒后功率没起来就还原并本次开机拉黑
-rm -f "$ORIG" "$BAD"
+# 复查：写入 20 秒后功率没起来就还原并记失败次数（连续 3 次才拉黑）
+rm -f "$ORIG" "$BAD" "$WAIT"
 printf '7\n' >"$COOL"; printf '1500000\n' >"$CUR"
 run sensor >/dev/null 2>&1
 printf '%s|7|1|5\n' "$COOL" >"$ORIG"
 run sensor >/dev/null 2>&1
 chk "复查功率没起来 → 还原 7" "$(val "$COOL")" "7"
-chk "回退后拉黑" "$([ -f "$BAD" ] && echo yes || echo no)" "yes"
+chk "回退后记失败第 1 次" "$(cut -d'|' -f2 "$BAD" 2>/dev/null)" "1"
 chk "回退后清掉 orig" "$([ -f "$ORIG" ] && echo yes || echo no)" "no"
+chk "第 1 次失败 → 冷却 120 秒" "$(cut -d'|' -f2 "$WAIT" 2>/dev/null)" "120"
+
+# 连续 3 次才拉黑
+printf '100|3\n' >"$BAD"; rm -f "$WAIT"
+printf '7\n' >"$COOL"; printf '1500000\n' >"$CUR"
+rm -f "$ORIG"
+run sensor >/dev/null 2>&1
+chk "已拉黑（3 次）→ 不动" "$(val "$COOL")" "7"
+rm -f "$BAD"
+
+# 系统重压：第一轮写 0 后档位被系统改成 3 → 不计失败、不还原、写 60 秒冷却
+rm -f "$ORIG" "$BAD" "$WAIT"
+printf '7\n' >"$COOL"; printf '1500000\n' >"$CUR"
+run sensor >/dev/null 2>&1
+printf '%s|7|1|5\n' "$COOL" >"$ORIG"
+printf '3\n' >"$COOL"
+run sensor >/dev/null 2>&1
+chk "系统重压回 3 → 保持 3" "$(val "$COOL")" "3"
+chk "系统重压不计失败" "$([ -f "$BAD" ] && echo yes || echo no)" "no"
+chk "系统重压 → 冷却 60 秒" "$(cut -d'|' -f2 "$WAIT" 2>/dev/null)" "60"
+rm -f "$ORIG" "$BAD" "$WAIT"
 
 # 复查：功率起来了就保留 0
-rm -f "$ORIG" "$BAD"
+rm -f "$ORIG" "$BAD" "$WAIT"
 printf '7\n' >"$COOL"; printf '1500000\n' >"$CUR"
 run sensor >/dev/null 2>&1
 printf '%s|7|1|5\n' "$COOL" >"$ORIG"
@@ -477,7 +499,7 @@ chk "生效后不留 orig" "$([ -f "$ORIG" ] && echo yes || echo no)" "no"
 
 # 跨开机：at 是上一次开机的 uptime。驱动多半已把档位重置，
 # 这时读到的 0 更可能是系统自己设的，只丢弃备份、不写回旧档位。
-rm -f "$ORIG" "$BAD"
+rm -f "$ORIG" "$BAD" "$WAIT"
 printf '0\n' >"$COOL"
 printf '%s|7|10000|5\n' "$COOL" >"$ORIG"
 run sensor >/dev/null 2>&1

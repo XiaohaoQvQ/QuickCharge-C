@@ -140,7 +140,7 @@ extern char g_uf_cool[MAXPATH + 32], g_uf_soft[MAXPATH + 32];
 extern char g_uf_state_f[MAXPATH + 32];
 extern char g_overrides[300], g_backup[300], g_mounts[320], g_built[300];
 extern char g_nm_list[320], g_nm_root[300];
-extern char g_cool_orig[320], g_cool_bad[320];
+extern char g_cool_orig[320], g_cool_bad[320], g_cool_wait[320];
 extern volatile sig_atomic_t g_stop;
 extern volatile sig_atomic_t g_reload;
 extern int g_screen_on;

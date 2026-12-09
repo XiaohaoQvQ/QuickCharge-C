@@ -7,7 +7,7 @@
 
 char g_uf_dir[MAXPATH];
 char g_uf_proto[8] = "";
-int g_uf_on = 0, g_uf_ma = 0, g_uf_val = 0;
+int g_uf_on = 0, g_uf_ma = 0, g_uf_val = 0, g_uf_eff = 0;
 int g_uf_ua = -1, g_uf_miss = 0, g_uf_revive = 0;
 int g_uf_pmiss = 0, g_uf_stmiss = 0;
 int g_uf_vusb_mv = 0;
@@ -69,6 +69,32 @@ int uf_read(void)
         write_str(p, "ua\n");
     }
     g_uf_val = (int)(g_uf_ua == 1 ? v / 1000 : v);
+    return 0;
+}
+
+/* 系统当前真正生效的票值在 status 的 effective 行（type=Min 仲裁结果）。
+ * force_val 只是"待写入的强制槽"，没人接管时恒为 0，绝不能当额度用。
+ * 解析 effective=... v=NNNN 的 NNNN，按 uf_read 同口径换算成 mA 放 g_uf_eff。 */
+static int uf_effective(void)
+{
+    char p[MAXPATH + 64], line[256];
+    snprintf(p, sizeof p, "%s/status", g_uf_dir);
+    FILE *fp = fopen(p, "re");
+    if (!fp) return -1;
+    int v = -1;
+    while (fgets(line, sizeof line, fp)) {
+        char *s = strstr(line, "effective=");
+        if (!s) continue;
+        char *q = strrchr(s, 'v');
+        if (!q || q[1] != '=') continue;
+        char *e = NULL;
+        long n = strtol(q + 2, &e, 10);
+        if (e != q + 2 && n >= 0) { v = (int)n; break; }
+    }
+    fclose(fp);
+    if (v < 0) return -1;
+    if (v > 12000) v /= 1000;   /* 与 uf_read 同口径：>12A 只可能是 uA */
+    g_uf_eff = v;
     return 0;
 }
 
@@ -243,11 +269,18 @@ int uf_engage(const char *p)
     }
     int orig = g_uf_val;
     if (orig < 800) {
-        char msg[96];
-        snprintf(msg, sizeof msg, "UFCS 票值 %dmA 过小，暂不接管（20 秒后重试）", orig);
-        uf_note_soft(msg);
-        uf_mark(g_uf_soft, 20);
-        return -1;
+        /* force_val=0 是"无人强制"的常态，不等于系统额度为 0；真实额度在
+         * status 的 effective 行。拿它当起点，否则这台机永远卡在门外不接管。 */
+        if (uf_effective() == 0 && g_uf_eff >= 800) {
+            orig = g_uf_eff;
+            if (orig > 6000) orig = 6000;   /* 与 uf_next 上限对齐，首拍不过冲 */
+        } else {
+            char msg[96];
+            snprintf(msg, sizeof msg, "UFCS 票值 %dmA、effective 均过小，暂不接管（20 秒后重试）", orig);
+            uf_note_soft(msg);
+            uf_mark(g_uf_soft, 20);
+            return -1;
+        }
     }
     g_uf_ma = orig;
     snprintf(g_uf_proto, sizeof g_uf_proto, "%s", p);
