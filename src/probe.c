@@ -310,7 +310,7 @@ void proto_resolve(void)
     snprintf(p, sizeof p, "%s/voocchg_ing", g_oplus);
     path_num(p, &vooc);
 
-    if (tech >= 1 && tech <= 13 && access(p, F_OK) == 0) {
+    if (tech >= 1 && tech <= 13) {
         /* 节点存在性用 charge_technology 判，不看 vooc */
         snprintf(p, sizeof p, "%s/charge_technology", g_oplus);
         if (access(p, F_OK) == 0) {
@@ -356,9 +356,21 @@ void proto_resolve(void)
         snprintf(g_proto_why, sizeof g_proto_why, "%s", why[0] ? why : "type");
         return;
     }
-    if (tech >= 14) {
+    /* ColorOS 16 / 真我 UI 7 实测：14=SVOOC、15=UFCS，不是「私有档已退」。
+     * PD 的 9V 档最多 3A，跑不出 8.7V×7.8A 的 66W，所以 14 只能是私有档。 */
+    if (tech == 14) {
+        snprintf(g_proto, sizeof g_proto, "vooc");
+        snprintf(g_proto_why, sizeof g_proto_why, "tech=14");
+        return;
+    }
+    if (tech == 15) {
+        snprintf(g_proto, sizeof g_proto, "ufcs");
+        snprintf(g_proto_why, sizeof g_proto_why, "tech=15");
+        return;
+    }
+    if (tech >= 16) {
         snprintf(g_proto, sizeof g_proto, "pd");
-        snprintf(g_proto_why, sizeof g_proto_why, "tech=%ld（私有档已退）", tech);
+        snprintf(g_proto_why, sizeof g_proto_why, "tech=%ld", tech);
         return;
     }
     if (strstr(types, "PD") || strstr(types, "pd")) {
