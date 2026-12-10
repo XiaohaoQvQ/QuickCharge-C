@@ -1,8 +1,8 @@
 id=quickcharge
 # 源码完全公开 · 禁止商用与非法用途
 name=Quick Charge
-version=3.3.19-c
-versionCode=3031900
+version=3.3.20-c
+versionCode=3032000
 channel=c
 author=Xiaohao
 updateJson=https://github.com/XiaohaoQvQ/QuickCharge-C/releases/latest/download/update.json
