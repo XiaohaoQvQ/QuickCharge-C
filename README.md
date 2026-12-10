@@ -123,7 +123,7 @@ qcmon install | post-fs-data | service | uninstall
 - 3.2.25-c / `3022500`：审查报告修复（SIGHUP、电池温区、bcc 候选等）
 
 tag 规则：C 仓 `X.Y.Z-c`（不带 `v`），shell 仓 `vX.Y.Z`。
-release 标题规则：等于 tag 去掉 `v` 前缀（如 `3.3.18-c`），不加「Quick Charge」前缀。
+release 标题规则：`Quick Charge v` + 版号（如 `Quick Charge v3.3.18-c`）。
 完整发版流程见 [docs/RELEASE.md](docs/RELEASE.md)。
 
 ## 许可
