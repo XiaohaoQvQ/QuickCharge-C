@@ -493,8 +493,14 @@ static int boost_pwr_w(long *out)
     long i = chg_current();                /* µA，带符号 */
     if (i < 0) i = -i;
     if (i < 100000) return -1;
+    /* 双电芯：电压报单芯、电流报串联，乘积只有实际一半（同 cool_pwr_w） */
+    long n = 1;
+    if (v < 6000) {
+        int c = cells_count();
+        if (c >= 2) n = c;
+    }
     /* mA × mV = µW；/100000 得 0.1W。先除再乘，避免 4.2e3 × 8e6 溢出 32 位。 */
-    *out = (i / 1000) * v / 100000;
+    *out = (i / 1000) * v / 100000 * n;
     return 0;
 }
 
@@ -719,7 +725,14 @@ long cool_pwr_w(void)
     if (i == 0) return -1;
     if (i < 0) i = -i;
     v = uv_norm(v);
-    return i * v / 1000000000000LL;
+    /* 双电芯机型的 voltage_now 报单芯、current_now 报串联电流，直接相乘只有实际一半。
+     * 电压已是整包口径（≥6V）就不再乘，避免重复。 */
+    long n = 1;
+    if (v < 6000000) {
+        int c = cells_count();
+        if (c >= 2) n = c;
+    }
+    return i * v / 1000000000000LL * n;
 }
 
 /* 把写下去的 0 还原成原值；没有备份就什么都不做。 */
@@ -1355,13 +1368,19 @@ void chg_line(char *out, size_t n, char *sig, size_t sn)
     if (iusb > 0 && vusb > 0) snprintf(pins, sizeof pins, "%.1f", (double)iusb * (double)vusb / 1e12);
     if (ibat != -1 && vbat > 0) {
         long iabs = ibat < 0 ? -ibat : ibat;
-        snprintf(pbs, sizeof pbs, "%.1f", (double)iabs * (double)vbat / 1e12);
+        /* 双电芯：电压单芯口径，功率乘芯数（与 cool_pwr_w 同规则） */
+        long n = 1;
+        if (vbat < 6000000) {
+            int c = cells_count();
+            if (c >= 2) n = c;
+        }
+        snprintf(pbs, sizeof pbs, "%.1f", (double)iabs * (double)vbat * (double)n / 1e12);
     }
     snprintf(out, n,
-             "vusb=%sV iusb=%sA imax=%sA vbat=%sV ibat=%s pin=%sW pb=%sW %ld%% %s cool=%ld vooc=%ld tech=%ld type=%s rtype=%s scr=%d cells=? status=%s",
+             "vusb=%sV iusb=%sA imax=%sA vbat=%sV ibat=%s pin=%sW pb=%sW %ld%% %s cool=%ld vooc=%ld tech=%ld type=%s rtype=%s scr=%d cells=%d status=%s",
              a, ibs, b2, b3, ib, pins, pbs,
              cap, tb,
-             cool, vooc, tech, type[0] ? type : "?", rtype[0] ? rtype : "?", g_screen_on, st);
+             cool, vooc, tech, type[0] ? type : "?", rtype[0] ? rtype : "?", g_screen_on, cells_count(), st);
     if (sig && sn) {
         /* 判重不看 vbat/ibat 瞬时值：bcc 电流会在两档间脉动（4.4V 电芯 ~60mΩ 内阻，
          * ±600mA 正好对应 ±40mV），按 100mV/200mA 分档照样每轮跨档，日志被灌成 3 秒一条。
