@@ -405,7 +405,7 @@ void rm_rf(const char *p);
 void walk_dir(const char *dir, int depth, int maxdepth, walk_cb cb, void *ud);
 char *str_repl(const char *s, const char *pat, const char *rep, int word_before);
 char *str_repl_g(char *s, const char *pat, const char *rep, int word_before);
-char *xf_line(char *l, int kind, const char *sn);
+char *xf_line(char *l, int kind, const char *sn, double fps_tgt);
 int xf_kind(const char *name);
 int xml_balanced(const char *path);
 int xml_lead_ok(const char *path);
