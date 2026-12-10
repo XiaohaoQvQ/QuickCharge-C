@@ -271,6 +271,12 @@ int uf_engage(const char *p)
     if (access(f, W_OK) != 0) return -1;
     /* 拔线或刚插上还没协商出 5V：此刻票值必然是 0，不能当成「额度太小」记退避 */
     if (uf_vusb() < 0) return -1;
+    /* 高电量不接管：原厂在这个区间本来就收流，接管只会把电流压得更低
+     * （71% 实测：接管后 3.9W，不接管 15.9W）。70% 以上接管没有收益，只有副作用。 */
+    {
+        long cap = 0;
+        if (ps_num("capacity", &cap) == 0 && cap >= 70) return 0;
+    }
     if (uf_read() < 0) {
         uf_note_soft("UFCS 票值读不到，暂不接管（2 分钟后重试）");
         uf_mark(g_uf_soft, 120);
@@ -281,6 +287,16 @@ int uf_engage(const char *p)
         /* force_val=0 是"无人强制"的常态，不等于系统额度为 0；真实额度在
          * status 的 effective 行。拿它当起点，否则这台机永远卡在门外不接管。 */
         if (uf_effective() == 0 && g_uf_eff >= 800) {
+            /* 额度本来就够（>=3000）说明系统愿意给，别插手：原厂会按电量、温度合理收流，
+             * 模块强行拉满只会把电压顶到红线，或把电流压得比原厂还低（71% 实测 3.9W）。
+             * 只有额度被 voter 压到 3000 以下时，接管才有意义。 */
+            if (g_uf_eff >= 3000) {
+                char msg[96];
+                snprintf(msg, sizeof msg, "UFCS 额度 %dmA 由系统自管，不接管", g_uf_eff);
+                uf_note_soft(msg);
+                uf_mark(g_uf_soft, 300);
+                return -1;
+            }
             orig = g_uf_eff;
             if (orig > 6000) orig = 6000;   /* 与 uf_next 上限对齐，首拍不过冲 */
         } else {
@@ -292,22 +308,6 @@ int uf_engage(const char *p)
         }
     }
     g_uf_ma = orig;
-    /* 起点按当前端电压限幅：高电量插上直接 6A，IR 抬升会瞬间顶到红线，
-     * 15 秒一拍的 P 控制根本来不及降。越接近目标电压，起始电流越小。 */
-    {
-        int mv0 = 0;
-        if (uf_batt_mv(&mv0) == 0) {
-            int cap = 6000;
-            if (mv0 >= g_c.ufcs_mv) {
-                cap = 1200;
-            } else if (mv0 > g_c.ufcs_mv - 200) {
-                cap = (g_c.ufcs_mv - mv0) * 20;
-                if (cap < 1200) cap = 1200;
-            }
-            if (cap < g_uf_ma) g_uf_ma = cap;
-            if (g_uf_ma < 800) g_uf_ma = 800;
-        }
-    }
     snprintf(g_uf_proto, sizeof g_uf_proto, "%s", p);
     {
         char b[64];

@@ -958,11 +958,12 @@ char *xf_line(char *l, int kind, const char *sn, double fps_tgt)
     case XF_JSON:
         return str_repl_g(l, "150,450]", "150,550]", 0);
     case XF_FPS: {
-        /* 目标值是整份文件里已有的最大 fps（见 xf_fps_max），不是写死的 144：
-         * 120Hz 屏拿 144 会越界，部分 ROM 回落 90，比原厂还差。 */
-        if (fps_tgt < 0) return l;
+        /* 统一写 144：越界值在 ColorOS 里等于「不限制」，系统拿不到该档会保持最高档。
+         * 3.2.42 曾改成「文件内最大值 120」，实测反而锁到 60 帧，这里回滚。
+         * fps_tgt 参数保留仅为兼容调用点，不再使用。 */
+        (void)fps_tgt;
         char tgt[24];
-        snprintf(tgt, sizeof tgt, "%.10g", fps_tgt);
+        snprintf(tgt, sizeof tgt, "144");
         size_t tlen = strlen(tgt);
         char *q = l;
         while ((q = strstr(q, "fps=\""))) {
