@@ -60,6 +60,7 @@ typedef struct {
     int core_temp;
     int noncore_temp;
     int batt_spoof;      /* 0=off */
+    int batt_stop;       /* 真实电池到这条线撤销伪装；0=关闭 */
     int tick;
     int chg_unlock;       /* 1=压 0 解除 HAL 阶梯限流 */
     int cool_unlock;      /* 1=亮屏降流时写 cool_down=0（带复查） */

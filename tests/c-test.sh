@@ -987,7 +987,7 @@ daemon_start; sleep 4
 has "38℃ → 30℃" "电池温区伪装 38℃ → 30℃" "$BASE/data/log.txt"
 printf '43000\n' >"$ROOT/sys/class/power_supply/battery/temp"
 sleep 5
-chk "43℃ 仍保持伪装（无真值撤销）" "$(grep -c '撤销电池温区伪装' "$BASE/data/log.txt")" "0"
+chk "43℃ ≥ 熔断线 40 → 撤销伪装" "$(grep -c '撤销电池温区伪装' "$BASE/data/log.txt")" "1"
 daemon_stop
 
 # 29. bcc 系机型：FCC 落在 bcc_max，候选表必须有它
@@ -1021,10 +1021,10 @@ daemon_start; sleep 4
 has "38℃ 仍伪装" "伪装 batt → 30℃" "$BASE/data/log.txt"
 printf '43000\n' >"$ROOT/sys/class/power_supply/battery/temp"
 sleep 5
-chk "43℃ 仍在伪装" "$(grep -c '撤销电池温区伪装' "$BASE/data/log.txt")" "0"
+chk "43℃ ≥ 熔断线 → 撤销伪装" "$(grep -c '撤销电池温区伪装' "$BASE/data/log.txt")" "1"
 printf '46000\n' >"$ROOT/sys/class/power_supply/battery/temp"
 sleep 5
-chk "46℃ 仍不撤销（无真值上限）" "$(grep -c '撤销电池温区伪装' "$BASE/data/log.txt")" "0"
+chk "已撤销过，46℃ 不重复记" "$(grep -c '撤销电池温区伪装' "$BASE/data/log.txt")" "1"
 daemon_stop
 
 # 31. 功率助推：12V 档只有 bcc_current 时也要能提流

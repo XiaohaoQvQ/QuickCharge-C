@@ -404,13 +404,13 @@ void batt_sp_off(void)
 }
 
 /* 电池温区伪装的上限：目标 = min(shell_temp, MAX)。
- * 不做任何基于真实温度的自动撤销，伪装到什么时候由使用者决定。 */
+ * 真实温度到 batt_stop 就撤销（默认 40℃，0 可关）。 */
 #define BATT_SPOOF_MAX 34
 
 void batt_sp_guard(void)
 {
-    /* charge 模式由 charge_batt_spoof 自己管电池温区（不设真值熔断），
-     * 这里再插一手会把它写的目标覆盖成手动值。 */
+    /* charge 模式由 charge_batt_spoof 自己管电池温区，这里再插一手会把
+     * 它写的目标覆盖成手动值。 */
     if (!strcmp(g_c.temp_mode, "charge")) return;
 
     int want = g_c.batt_spoof;
@@ -421,9 +421,22 @@ void batt_sp_guard(void)
     if (want < 20 || want > 45) { batt_sp_off(); return; }
     if (!strcmp(g_c.temp_mode, "off")) { batt_sp_off(); return; }
 
-    /* 不看真实温度：开着就一直伪装，满速优先。
-     * 作者明确要求不做基于真值的自动撤销——伪装到什么温度、什么时候关，
-     * 都由使用者决定。真实 45℃ 以上继续压 30℃ 时，由电池/充电器的硬件保护兜底。 */
+    /* 真实温度到线就撤销：伪装压低温度会让系统不降流，最后由硬件保护拉闸，
+     * 功率掉到 30-40W 且不自己恢复。实测 RMX5200 41℃ 时 38W，撤掉后 50-65W。
+     * g_c.batt_stop = 0 关闭，默认 40。 */
+    if (g_c.batt_stop > 0) {
+        int real = batt_temp_ps();
+        if (real >= 0 && real >= g_c.batt_stop) {
+            if (g_batt_sp_on) {
+                batt_sp_off();
+                log_msg("W", "thermal",
+                        "电池真实 %d℃ ≥ %d℃，撤销电池温区伪装（交还原厂，避免硬件拉闸）",
+                        real, g_c.batt_stop);
+            }
+            return;
+        }
+    }
+
     if (want == g_batt_sp_last && g_batt_sp_on) return;
     if (spoof_apply(SC_BATT, want, 1) == 0) {
         g_batt_sp_last = want;
@@ -434,7 +447,7 @@ void batt_sp_guard(void)
 /* 充电时的电池温区：压到 min(壳温目标, 34)。
  * cool_down 的触发源是电池温区，驱动只在屏幕状态变化时重算档位；电池看起来
  * 一直是 44℃，亮屏那一下必然被压。这里压住源头，比事后写 cool_down 更省事。
- * 不做基于真值的撤销（3.2.30 起）：真实温度再高也继续伪装，只剩硬件保护兜底。 */
+ * 真实温度到 batt_stop 就撤销（与 batt_sp_guard 一致）。 */
 void charge_batt_spoof(int shell_out)
 {
     int real = batt_temp_ps();
@@ -445,6 +458,19 @@ void charge_batt_spoof(int shell_out)
     }
     int tgt = shell_out < BATT_SPOOF_MAX ? shell_out : BATT_SPOOF_MAX;
     if (tgt < 20) tgt = 20;
+
+    /* 真实温度到线就撤销：伪装压低温度会让系统不降流，最后由硬件保护拉闸，
+     * 功率掉到 30-40W 且不自己恢复。实测 RMX5200 41℃ 时 38W，撤掉后 50-65W。
+     * g_c.batt_stop = 0 关闭，默认 40。 */
+    if (g_c.batt_stop > 0 && real >= g_c.batt_stop) {
+        if (g_batt_sp_on) {
+            batt_sp_off();
+            log_msg("W", "thermal",
+                    "电池真实 %d℃ ≥ %d℃，撤销电池温区伪装（交还原厂，避免硬件拉闸）",
+                    real, g_c.batt_stop);
+        }
+        return;
+    }
 
     /* 本来就比目标凉：不压，也别把值往上写（那会变成加热） */
     if (real <= tgt) {

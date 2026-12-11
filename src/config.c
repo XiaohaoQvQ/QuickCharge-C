@@ -19,6 +19,7 @@ void conf_defaults(void)
     g_c.ovp_mv = 4575;
     g_c.boost = 1;
     g_c.boost_ma = 0;
+    g_c.batt_stop = 40;    /* 真实电池到 40℃ 撤销伪装；0 关闭 */
     /* 默认事件级：0 只留 E，日志面板会空得没法排查 */
     g_c.log_level = 2;
 }
@@ -58,6 +59,10 @@ void conf_load(void)
         else if (!strcmp(k, "core_temp")) g_c.core_temp = parse_i(v, 0);
         else if (!strcmp(k, "noncore_temp")) g_c.noncore_temp = parse_i(v, 0);
         else if (!strcmp(k, "batt_spoof")) g_c.batt_spoof = parse_i(v, 0);
+        else if (!strcmp(k, "batt_stop")) {
+            int n = parse_i(v, 40);
+            g_c.batt_stop = (n == 0 || (n >= 36 && n <= 50)) ? n : 40;
+        }
         else if (!strcmp(k, "tick")) g_c.tick = parse_i(v, 15);
         else if (!strcmp(k, "chg_unlock")) g_c.chg_unlock = parse_i(v, 0);
         else if (!strcmp(k, "cool_unlock")) g_c.cool_unlock = parse_i(v, 1);
