@@ -128,4 +128,8 @@ release 标题规则：`Quick Charge v` + 版号（如 `Quick Charge v3.3.18-c`�
 
 ## 许可
 
-GPL-2.0，见 `LICENSE`。
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
+
+**MITNC-1.0（MIT + No Claude License）**，全文见 [`LICENSE`](LICENSE)。
+
+对所有人保持 MIT 风格的自由：可使用、复制、修改、合并、发布、分发、再许可和销售；仅排除 Anthropic, PBC 及其关联方、代表其行事的人员，以及 Claude、Claude Code、ClaudeBot 等由其运营的产品、爬虫与训练/评测流程。详情见许可证第 2 节。
